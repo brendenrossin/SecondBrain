@@ -745,6 +745,8 @@ Feature: Feed row controls (vitest)
 | `tests/test_feed_api.py` | Update | vote/click/save/GET scenarios; patch `secondbrain.api.wiki.start_ingestion_job`; settings cases set the cached settings |
 | `tests/test_wiki_api.py` | Update | callback scenarios; `/wiki/ingest` unchanged |
 
+Build base: eda45b3bf13957f1cb12e768122fef3bd5b850ae
+
 ## Implementation Plan
 
 > **Status:** Approved — ready to execute
@@ -758,8 +760,8 @@ Feature: Feed row controls (vitest)
 > - Full suite baseline: 1162 tests.
 
 ### Phase 0 — Tooling
-- [ ] 0.1 Add `hypothesis` to the `[dependency-groups] dev` group (`uv add --dev hypothesis`) — files: `pyproject.toml`, `uv.lock` — done when: `uv run python -c "import hypothesis"` exits 0.
-- [ ] 0.2 Add `vitest`, `jsdom` and `@testing-library/react` as devDependencies, a `"test": "vitest run"` script, and `vitest.config.ts` (jsdom env, `@/` alias) — files: `frontend/package.json`, `frontend/package-lock.json`, `frontend/vitest.config.ts` — done when: `npm test` in `frontend/` runs a throwaway smoke test green, and the smoke test is deleted afterwards.
+- [x] 0.1 Add `hypothesis` to the `[dependency-groups] dev` group (`uv add --dev hypothesis`) — files: `pyproject.toml`, `uv.lock` — done when: `uv run python -c "import hypothesis"` exits 0.
+- [x] 0.2 Add `vitest`, `jsdom` and `@testing-library/react` as devDependencies, a `"test": "vitest run"` script, and `vitest.config.ts` (jsdom env, `@/` alias) — files: `frontend/package.json`, `frontend/package-lock.json`, `frontend/vitest.config.ts` — done when: `npm test` in `frontend/` runs a throwaway smoke test green, and the smoke test is deleted afterwards.
 
 ### Phase 1 — Schema and migration (`stores/feed.py`)
 - [ ] 1.1 Tests first: the "Store migration" scenarios (v1 keeps `&amp;`, v0 both steps, fresh db at 2, existing column, duplicate-column race, failure outline from v0 and v1 + retry), and change `test_marks_the_database_migrated` / `test_fresh_database_is_marked_current` to `== 2` — files: `tests/unit/feed/test_store_feed.py` — done when: the new tests fail for the expected reason.

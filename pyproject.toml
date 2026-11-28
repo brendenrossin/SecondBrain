@@ -123,5 +123,6 @@ markers = [
 
 [dependency-groups]
 dev = [
+    "hypothesis>=6.170.23",
     "types-pyyaml>=6.0.12.20250915",
 ]
