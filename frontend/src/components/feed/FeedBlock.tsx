@@ -1,10 +1,17 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Rss, ExternalLink } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Rss, ExternalLink, ThumbsUp, ThumbsDown, BookmarkPlus, Info } from "lucide-react";
 import { cn, timeAgo } from "@/lib/utils";
-import { getFeed, recordFeedClick } from "@/lib/api";
-import type { FeedResponse, FeedItem } from "@/lib/types";
+import {
+  ApiError,
+  getFeed,
+  recordFeedClick,
+  saveFeedItem,
+  voteFeedItem,
+  wikiIngestStatus,
+} from "@/lib/api";
+import type { FeedResponse, FeedItem, FeedSaveState, FeedVote, FeedWhy } from "@/lib/types";
 
 /**
  * Feed content is attacker-influenced — anyone who can land an entry in a
@@ -38,6 +45,156 @@ function sourceMeta(source?: string, publishedAt?: string | null): string {
   return [source, timeAgo(publishedAt)].filter(Boolean).join(" · ");
 }
 
+const SAVE_POLL_MS = 2_000;
+const ALREADY_SAVED = "already saved to ";
+
+/** "/Users/x/vault/Wiki/a.md" -> "Wiki/a.md"; the file name when there is no Wiki/ segment. */
+function wikiRelative(resultPath: string): string {
+  const at = resultPath.lastIndexOf("/Wiki/");
+  return at >= 0 ? resultPath.slice(at + 1) : resultPath.split("/").pop() || resultPath;
+}
+
+const num = (n: number): string => n.toFixed(2);
+
+function WhyPanel({ why }: { why: FeedWhy }): React.JSX.Element {
+  return (
+    <dl className="mt-1 ml-6 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[10px] text-text-dim">
+      <dt>trust</dt>
+      <dd>{num(why.trust)}</dd>
+      <dt>keywords</dt>
+      <dd>
+        {why.keywords.length === 0
+          ? "none"
+          : why.keywords.map((k) => (
+              <span key={k.keyword} className="mr-2">
+                {k.keyword} +{num(k.weight)}
+              </span>
+            ))}
+      </dd>
+      <dt>recency</dt>
+      <dd>{num(why.recency)}</dd>
+      <dt>score</dt>
+      <dd>{num(why.score)}</dd>
+    </dl>
+  );
+}
+
+const controlClass =
+  "p-1 rounded-md text-text-dim hover:text-text hover:bg-white/[0.06] transition-colors";
+
+function VoteButtons({ item }: { item: FeedItem }): React.JSX.Element {
+  const [vote, setVote] = useState<FeedVote | null>(item.vote ?? null);
+
+  const tap = (pressed: FeedVote) => {
+    const previous = vote;
+    const next = vote === pressed ? "none" : pressed;
+    setVote(next === "none" ? null : next);
+    voteFeedItem(item.id, next).catch(() => setVote(previous));
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        aria-label="Upvote"
+        aria-pressed={vote === "up"}
+        onClick={() => tap("up")}
+        className={cn(controlClass, vote === "up" && "text-success")}
+      >
+        <ThumbsUp className="w-3.5 h-3.5" />
+      </button>
+      <button
+        type="button"
+        aria-label="Downvote"
+        aria-pressed={vote === "down"}
+        onClick={() => tap("down")}
+        className={cn(controlClass, vote === "down" && "text-danger")}
+      >
+        <ThumbsDown className="w-3.5 h-3.5" />
+      </button>
+    </>
+  );
+}
+
+function SaveControl({ item }: { item: FeedItem }): React.JSX.Element {
+  const [state, setState] = useState<FeedSaveState>(item.save_state ?? "none");
+  const [wikiPath, setWikiPath] = useState<string | null>(item.wiki_path ?? null);
+  const [error, setError] = useState<string | null>(item.save_error ?? null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const saved = (path: string) => {
+    setState("saved");
+    setWikiPath(path);
+    setError(null);
+  };
+  const failed = (message: string) => {
+    setState("failed");
+    setError(message);
+  };
+
+  const poll = (jobId: string) => {
+    window.setTimeout(() => {
+      if (!mounted.current) return;
+      wikiIngestStatus(jobId)
+        .then((job) => {
+          if (!mounted.current) return;
+          if (job.status === "complete") saved(wikiRelative(job.result_path));
+          else if (job.status === "failed") failed(job.error || "save failed");
+          else poll(jobId);
+        })
+        .catch((e: unknown) => mounted.current && failed(String(e)));
+    }, SAVE_POLL_MS);
+  };
+
+  const save = () => {
+    setState("pending");
+    setError(null);
+    saveFeedItem(item.id)
+      .then((res) => mounted.current && poll(res.job_id))
+      .catch((e: unknown) => {
+        if (!mounted.current) return;
+        const detail = e instanceof ApiError ? e.detail : undefined;
+        if (e instanceof ApiError && e.status === 409 && detail?.startsWith(ALREADY_SAVED)) {
+          saved(detail.slice(ALREADY_SAVED.length));
+        } else if (e instanceof ApiError && e.status === 409) {
+          setState("pending");
+        } else {
+          failed(detail ?? String(e));
+        }
+      });
+  };
+
+  if (state === "saved") {
+    return <span className="text-[10px] text-success whitespace-nowrap">Saved · {wikiPath}</span>;
+  }
+  if (state === "pending") {
+    return <span className="text-[10px] text-text-dim whitespace-nowrap">Saving…</span>;
+  }
+  if (state === "failed") {
+    return (
+      <span className="flex items-center gap-1 text-[10px] text-danger min-w-0">
+        <span className="truncate max-w-[10rem]" title={error ?? undefined}>
+          {error || "save failed"}
+        </span>
+        <button type="button" onClick={save} className={cn(controlClass, "text-[10px]")}>
+          Retry
+        </button>
+      </span>
+    );
+  }
+  return (
+    <button type="button" aria-label="Save to vault" onClick={save} className={controlClass}>
+      <BookmarkPlus className="w-3.5 h-3.5" />
+    </button>
+  );
+}
+
 export function FeedLink({
   id,
   url,
@@ -45,6 +202,7 @@ export function FeedLink({
   take,
   source,
   publishedAt,
+  item,
   className,
 }: {
   id?: number;
@@ -53,15 +211,19 @@ export function FeedLink({
   take?: string | null;
   source?: string;
   publishedAt?: string | null;
+  /** The stored item. When present with an id, the row gets vote/save/why controls. */
+  item?: FeedItem;
   className?: string;
 }): React.JSX.Element {
+  const [whyOpen, setWhyOpen] = useState(false);
   const meta = sourceMeta(source, publishedAt);
   const href = safeHref(url);
+  const controlled = item !== undefined && item.id !== undefined;
 
   // An unsafe or unparseable URL still shows its title — it just isn't clickable.
   const Wrapper = href ? "a" : "div";
 
-  return (
+  const link = (
     <Wrapper
       {...(href
         ? {
@@ -74,7 +236,7 @@ export function FeedLink({
       className={cn(
         "group flex items-start gap-2.5 py-2 -mx-2 px-2 rounded-lg transition-colors",
         href ? "hover:bg-white/[0.04]" : "opacity-60",
-        className
+        controlled ? "flex-1 min-w-0" : className
       )}
     >
       <ExternalLink className="w-3.5 h-3.5 text-text-dim shrink-0 mt-0.5 group-hover:text-accent transition-colors" />
@@ -86,6 +248,34 @@ export function FeedLink({
         {meta && <p className="text-[10px] text-text-dim mt-1">{meta}</p>}
       </div>
     </Wrapper>
+  );
+
+  if (!controlled) return link;
+
+  // Controls are siblings of the anchor, never inside it: a tap on one must
+  // neither open the link nor record a click.
+  return (
+    <div className={className}>
+      <div className="flex items-start gap-1">
+        {link}
+        <div className="flex items-center gap-0.5 shrink-0 pt-1.5">
+          <VoteButtons item={item} />
+          {href && <SaveControl item={item} />}
+          {item.why && (
+            <button
+              type="button"
+              aria-label="Why ranked"
+              aria-expanded={whyOpen}
+              onClick={() => setWhyOpen((o) => !o)}
+              className={cn(controlClass, whyOpen && "text-accent")}
+            >
+              <Info className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+      {whyOpen && item.why && <WhyPanel why={item.why} />}
+    </div>
   );
 }
 
@@ -161,6 +351,7 @@ export function FeedBlock({
                   take={item.take || stored?.snippet || null}
                   source={stored?.source_label}
                   publishedAt={stored?.published_at}
+                  item={stored}
                 />
               );
             })}

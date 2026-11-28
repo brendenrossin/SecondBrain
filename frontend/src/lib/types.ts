@@ -184,6 +184,17 @@ export interface BriefingResponse {
 
 // --- Feed (FEED-1 attention router) ---
 
+export type FeedVote = "up" | "down";
+export type FeedSaveState = "saved" | "failed" | "pending" | "none";
+
+/** Why an item ranked where it did: score = trust × (1 + Σ weight) × recency. */
+export interface FeedWhy {
+  trust: number;
+  keywords: { keyword: string; weight: number }[];
+  recency: number;
+  score: number;
+}
+
 export interface FeedItem {
   id: number;
   url: string;
@@ -194,6 +205,13 @@ export interface FeedItem {
   summary: string | null;
   score: number;
   published_at: string | null;
+  vote: FeedVote | null;
+  save_state: FeedSaveState;
+  /** Vault-relative, e.g. "Wiki/x.md", once saved. */
+  wiki_path: string | null;
+  save_error: string | null;
+  /** Null for rows ranked before FEED-2, or unreadable. */
+  why: FeedWhy | null;
 }
 
 export interface FeedSectionItem {
