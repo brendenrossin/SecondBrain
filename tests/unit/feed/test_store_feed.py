@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
 
@@ -554,4 +555,75 @@ class TestStoreMigration:
         for channel, value in [("thumb", "click"), ("click", "up"), ("save", "down"), ("x", "up")]:
             with pytest.raises(sqlite3.IntegrityError):
                 store.conn.execute(insert.replace("'u'", "'v'"), (channel, value))
+        store.close()
+
+
+# --- Spec 006: rank_why persistence ------------------------------------------------
+
+def _why(keywords=("agents",), score=1.2):
+    return {
+        "trust": 0.8,
+        "keywords": [{"keyword": k, "weight": 2.0} for k in keywords],
+        "recency": 0.5,
+        "score": score,
+    }
+
+
+def _ranked(url, why=None, source="s"):
+    it = _item(url)
+    it.source_label = source
+    it.rank_why = why if why is not None else _why()
+    return it
+
+
+def _stored_why(store, url):
+    row = store.conn.execute("SELECT rank_why FROM feed_items WHERE url = ?", (url,)).fetchone()
+    return None if row["rank_why"] is None else json.loads(row["rank_why"])
+
+
+class TestRankWhyPersistence:
+    def test_add_items_stores_rank_why(self, tmp_path):
+        store = _store(tmp_path)
+        store.add_items([_ranked("u1", _why(("agents", "Claude")))])
+        assert _stored_why(store, "u1") == _why(("agents", "Claude"))
+        store.close()
+
+    def test_an_unranked_item_stores_null(self, tmp_path):
+        store = _store(tmp_path)
+        store.add_items([_item("u1")])
+        assert _stored_why(store, "u1") is None
+        store.close()
+
+    def test_a_reranked_item_gets_a_fresh_rank_why_and_keeps_its_vote(self, tmp_path):
+        store = _store(tmp_path)
+        store.add_items([_ranked("u1", _why(("agents",), score=1.2))])
+        store.conn.execute(
+            """INSERT INTO feed_signals (item_url, channel, value, source_label, created_at)
+               VALUES ('u1', 'thumb', 'up', 's', 'yesterday')"""
+        )
+        store.conn.commit()
+
+        store.add_items([_ranked("u1", _why(("Claude",), score=0.4))])
+
+        assert _stored_why(store, "u1") == _why(("Claude",), score=0.4)
+        vote = store.conn.execute(
+            "SELECT value FROM feed_signals WHERE item_url = 'u1' AND channel = 'thumb'"
+        ).fetchone()
+        assert vote["value"] == "up"
+        store.close()
+
+    def test_update_summaries_leaves_rank_why_alone(self, tmp_path):
+        store = _store(tmp_path)
+        store.add_items([_ranked("u1")])
+        store.update_summaries([_item("u1", score=1.2, summary="take")])
+        assert _stored_why(store, "u1") == _why()
+        store.close()
+
+    def test_degraded_mode_add_items_omits_rank_why(self, tmp_path, monkeypatch):
+        path = _legacy_db(tmp_path, 1)
+        _fail_alter(monkeypatch)
+        store = FeedStore(path)
+        assert store.add_items([_ranked("https://x/new")]) == 1
+        assert "rank_why" not in store.get_recent()[0]
+        assert {r["url"] for r in store.get_recent()} == {"https://x/1", "https://x/new"}
         store.close()

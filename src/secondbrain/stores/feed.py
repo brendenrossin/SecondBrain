@@ -5,6 +5,7 @@ Feed items are derived data, never vault content — they are re-fetchable, prun
 """
 
 import contextlib
+import json
 import logging
 import sqlite3
 from collections.abc import Iterable
@@ -224,30 +225,47 @@ class FeedStore:
             return 0
         now = datetime.now(UTC).isoformat()
         before = self._count()
-        self._run_many(
-            """INSERT INTO feed_items
-               (url, source_label, type, title, snippet, published_at, fetched_at, score, summary)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT(url) DO UPDATE SET
-                   score = excluded.score,
-                   fetched_at = excluded.fetched_at,
-                   title = excluded.title,
-                   snippet = excluded.snippet,
-                   published_at = excluded.published_at""",
+        columns = [
+            "url",
+            "source_label",
+            "type",
+            "title",
+            "snippet",
+            "published_at",
+            "fetched_at",
+            "score",
+            "summary",
+        ]
+        refreshed = ["score", "fetched_at", "title", "snippet", "published_at"]
+        rows = [
             [
-                (
-                    it.url,
-                    it.source_label,
-                    it.type,
-                    it.title,
-                    it.snippet,
-                    it.published_at,
-                    now,
-                    it.score,
-                    it.summary,
-                )
-                for it in items
-            ],
+                it.url,
+                it.source_label,
+                it.type,
+                it.title,
+                it.snippet,
+                it.published_at,
+                now,
+                it.score,
+                it.summary,
+            ]
+            for it in items
+        ]
+        # Degraded mode (a failed v2 migration) has no rank_why column; refreshes
+        # keep working without it (spec 006 Decision 6).
+        if self._has_rank_why:
+            columns.append("rank_why")
+            refreshed.append("rank_why")
+            for row, it in zip(rows, items, strict=True):
+                row.append(None if it.rank_why is None else json.dumps(it.rank_why))
+        placeholders = ", ".join("?" for _ in columns)
+        updates = ",\n                   ".join(f"{c} = excluded.{c}" for c in refreshed)
+        self._run_many(
+            f"""INSERT INTO feed_items ({", ".join(columns)})
+               VALUES ({placeholders})
+               ON CONFLICT(url) DO UPDATE SET
+                   {updates}""",
+            [tuple(row) for row in rows],
         )
         self.conn.commit()
         return self._count() - before
