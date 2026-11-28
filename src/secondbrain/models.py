@@ -185,6 +185,31 @@ class DigestResponse(BaseModel):
 # --- FEED-1: Attention Router ---
 
 
+class FeedWhyKeyword(BaseModel):
+    keyword: str  # the config key, verbatim
+    weight: float
+
+
+class FeedWhy(BaseModel):
+    """Why an item ranked where it did: score = trust * (1 + sum of weights) * recency."""
+
+    trust: float
+    keywords: list[FeedWhyKeyword]
+    recency: float
+    score: float
+
+
+FeedSaveState = Literal["saved", "failed", "pending", "none"]
+
+
+class FeedVoteRequest(BaseModel):
+    vote: Literal["up", "down", "none"]
+
+
+class FeedVoteResponse(BaseModel):
+    vote: Literal["up", "down"] | None
+
+
 class FeedItemResponse(BaseModel):
     """One ranked feed item. Transient derived data, not vault content."""
 
@@ -197,6 +222,11 @@ class FeedItemResponse(BaseModel):
     summary: str | None  # the LLM's one-line take, None when unsummarized
     score: float
     published_at: str | None
+    vote: Literal["up", "down"] | None = None
+    save_state: FeedSaveState = "none"
+    wiki_path: str | None = None  # vault-relative, set when saved
+    save_error: str | None = None
+    why: FeedWhy | None = None  # None for rows ranked before spec 006, or unreadable
 
 
 class FeedSectionResponse(BaseModel):

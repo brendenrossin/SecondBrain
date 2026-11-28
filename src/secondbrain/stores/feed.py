@@ -363,27 +363,24 @@ class FeedStore:
         rows = self._run("SELECT type, overview FROM feed_section_overviews").fetchall()
         return {str(row["type"]): str(row["overview"]) for row in rows}
 
-    def get_recent(self, limit: int = 50) -> list[dict[str, Any]]:
-        """Newest refresh first, best-scoring within it.
-
-        Ordering by score alone would let a high-scoring item from an earlier run
-        outrank everything fetched since, turning the feed into a museum.
+    def _select_items(self, where: str, params: tuple[Any, ...]) -> list[dict[str, Any]]:
+        """feed_items rows joined with their vote and save state (spec 006 Decision 7).
 
         Each row also carries `vote` ("up" | "down" | None), `save_state`
         ("saved" | "failed" | "pending" | "none"), `wiki_path` and `save_error`.
         """
         rows = self._run(
-            """SELECT fi.*,
-                      t.value AS vote,
-                      s.requested_at AS save_requested_at,
-                      s.completed_at AS save_completed_at,
-                      s.wiki_path AS wiki_path,
-                      s.error AS save_error
-               FROM feed_items fi
-               LEFT JOIN feed_signals t ON t.item_url = fi.url AND t.channel = 'thumb'
-               LEFT JOIN feed_saves s ON s.url = fi.url
-               ORDER BY fi.fetched_at DESC, fi.score DESC LIMIT ?""",
-            (limit,),
+            f"""SELECT fi.*,
+                       t.value AS vote,
+                       s.requested_at AS save_requested_at,
+                       s.completed_at AS save_completed_at,
+                       s.wiki_path AS wiki_path,
+                       s.error AS save_error
+                FROM feed_items fi
+                LEFT JOIN feed_signals t ON t.item_url = fi.url AND t.channel = 'thumb'
+                LEFT JOIN feed_saves s ON s.url = fi.url
+                {where}""",
+            params,
         ).fetchall()
         stale_before = (_now() - _SAVE_STALE_AFTER).isoformat()
         out = []
@@ -393,6 +390,14 @@ class FeedStore:
             del item["save_requested_at"], item["save_completed_at"]
             out.append(item)
         return out
+
+    def get_recent(self, limit: int = 50) -> list[dict[str, Any]]:
+        """Newest refresh first, best-scoring within it, with vote and save state.
+
+        Ordering by score alone would let a high-scoring item from an earlier run
+        outrank everything fetched since, turning the feed into a museum.
+        """
+        return self._select_items("ORDER BY fi.fetched_at DESC, fi.score DESC LIMIT ?", (limit,))
 
     def get_summarized_since(self, since_iso: str, limit: int = 50) -> list[dict[str, Any]]:
         """Summarized items from refreshes at or after `since_iso`.
@@ -430,9 +435,9 @@ class FeedStore:
     # multi-statement write and then replay only the rest.
 
     def get_item(self, item_id: int) -> dict[str, Any] | None:
-        """The feed_items row for `item_id`, or None if the id is unknown."""
-        row = self._run("SELECT * FROM feed_items WHERE id = ?", (item_id,)).fetchone()
-        return dict(row) if row is not None else None
+        """The row for `item_id`, shaped like a `get_recent` row; None if the id is unknown."""
+        rows = self._select_items("WHERE fi.id = ?", (item_id,))
+        return rows[0] if rows else None
 
     def _snapshot_keywords(self, row: dict[str, Any]) -> list[str]:
         """The config keywords the item matched at rank time, from its rank_why.

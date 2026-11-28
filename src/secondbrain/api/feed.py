@@ -1,28 +1,69 @@
-"""Feed API — list ranked items + record clicks.
+"""Feed API — list ranked items, record votes and clicks, save items to the vault.
 
-Read path only: refreshing the feed is cron-driven via `daily_sync feed`, so a
-page load never triggers a fetch or an LLM call.
+Refreshing the feed is cron-driven via `daily_sync feed`, so a page load never
+triggers a fetch or an LLM call. Vote, click and save never read the vault config
+(spec 006): their keyword snapshot comes from the item's stored rank_why.
 """
 
 import asyncio
 import logging
+import sqlite3
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import ValidationError
 
+from secondbrain.api import wiki
 from secondbrain.api.dependencies import get_settings
 from secondbrain.config import Settings
-from secondbrain.models import FeedItemResponse, FeedResponse, FeedSectionResponse
+from secondbrain.ingestion.fetcher import detect_content_type
+from secondbrain.ingestion.pipeline import IngestionJob, JobStatus
+from secondbrain.models import (
+    FeedItemResponse,
+    FeedResponse,
+    FeedSectionResponse,
+    FeedVoteRequest,
+    FeedVoteResponse,
+    FeedWhy,
+    WikiIngestResponse,
+)
 from secondbrain.stores.feed import FeedStore
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1", tags=["feed"])
 
+_NOT_FOUND = "Feed item not found"
+
 
 def _store(settings: Settings) -> FeedStore:
     return FeedStore(Path(settings.data_path) / settings.feed_db_name)
+
+
+def _require_enabled(settings: Settings) -> None:
+    """Every write endpoint 404s when the feed is off, matching an unknown id."""
+    if not settings.feed_enabled:
+        raise HTTPException(status_code=404, detail=_NOT_FOUND)
+
+
+def _with_store[T](settings: Settings, fn: Callable[[FeedStore], T]) -> T:
+    store = _store(settings)
+    try:
+        return fn(store)
+    finally:
+        store.close()
+
+
+async def _store_write[T](settings: Settings, fn: Callable[[FeedStore], T]) -> T:
+    """Run a store write off the event loop; a DB error is a 500, never a silent drop."""
+    try:
+        return await asyncio.to_thread(_with_store, settings, fn)
+    except sqlite3.Error as exc:
+        logger.exception("Feed store write failed")
+        raise HTTPException(status_code=500, detail=f"feed database error: {exc}") from exc
 
 
 def _read_overviews(store: FeedStore) -> dict[str, str]:
@@ -57,6 +98,17 @@ def _fetch_recent(settings: Settings) -> tuple[list[dict[str, Any]], dict[str, s
         return [], {}
 
 
+def _parse_why(raw: str | None) -> FeedWhy | None:
+    """The stored rank_why, or None when missing, malformed or the wrong shape."""
+    if raw is None:
+        return None
+    try:
+        return FeedWhy.model_validate_json(raw)
+    except ValidationError:
+        logger.info("Feed: unreadable rank_why %r", raw[:80])
+        return None
+
+
 def _to_item(row: dict[str, Any]) -> FeedItemResponse:
     return FeedItemResponse(
         id=row["id"],
@@ -68,6 +120,11 @@ def _to_item(row: dict[str, Any]) -> FeedItemResponse:
         summary=row["summary"],
         score=row["score"],
         published_at=row["published_at"],
+        vote=row.get("vote"),
+        save_state=row.get("save_state", "none"),
+        wiki_path=row.get("wiki_path"),
+        save_error=row.get("save_error"),
+        why=_parse_why(row.get("rank_why")),
     )
 
 
@@ -101,20 +158,122 @@ async def get_feed(settings: Annotated[Settings, Depends(get_settings)]) -> Feed
     )
 
 
+@router.post("/feed/{item_id}/vote", response_model=FeedVoteResponse)
+async def vote(
+    item_id: int, body: FeedVoteRequest, settings: Annotated[Settings, Depends(get_settings)]
+) -> FeedVoteResponse:
+    """Set 👍/👎 on an item, or clear it with "none"."""
+    _require_enabled(settings)
+    found = await _store_write(settings, lambda s: s.set_vote(item_id, body.vote))
+    if not found:
+        raise HTTPException(status_code=404, detail=_NOT_FOUND)
+    return FeedVoteResponse(vote=None if body.vote == "none" else body.vote)
+
+
 @router.post("/feed/{item_id}/click")
 async def record_click(
     item_id: int, settings: Annotated[Settings, Depends(get_settings)]
 ) -> dict[str, str]:
-    """Record engagement and hand back the target URL. Feeds interest tuning in FEED-2."""
+    """Record the first click and hand back the target URL.
 
-    def _click() -> str | None:
-        store = _store(settings)
-        try:
-            return store.mark_clicked(item_id)
-        finally:
-            store.close()
-
-    url = await asyncio.to_thread(_click)
+    Declares no body, so a `navigator.sendBeacon` POST (text/plain) is accepted.
+    """
+    _require_enabled(settings)
+    url = await _store_write(settings, lambda s: s.mark_clicked(item_id))
     if url is None:
-        raise HTTPException(status_code=404, detail="Feed item not found")
+        raise HTTPException(status_code=404, detail=_NOT_FOUND)
     return {"url": url}
+
+
+def _vault_relative(vault_path: Path | None, result_path: str) -> str:
+    """The saved page's path relative to the vault, or its file name if it lies outside."""
+    path = Path(result_path)
+    if vault_path is not None:
+        try:
+            return path.relative_to(vault_path).as_posix()
+        except ValueError:
+            pass
+    return path.name
+
+
+def _page_exists(vault_path: Path | None, wiki_path: str | None) -> bool:
+    """Is a completed save's page still in the vault?
+
+    With no vault path configured nothing can be checked, so a completed save is
+    left standing: treating it as gone would let the claim reset it, and the job
+    then can't start, so the release would delete the saved state.
+    """
+    if vault_path is None or wiki_path is None:
+        return True
+    return (vault_path / wiki_path).is_file()
+
+
+def _save_callback(settings: Settings, url: str, token: str) -> Callable[[IngestionJob], None]:
+    """on_complete for a feed save: saved only when the job succeeded.
+
+    Both updates are keyed on the claim token, so a late callback from a
+    superseded claim changes nothing.
+    """
+    vault_path = settings.vault_path
+
+    def on_complete(job: IngestionJob) -> None:
+        def write(store: FeedStore) -> None:
+            if job.status == JobStatus.COMPLETE:
+                store.complete_save(url, token, _vault_relative(vault_path, job.result_path))
+            else:
+                store.fail_save(url, token, job.error)
+
+        _with_store(settings, write)
+
+    return on_complete
+
+
+@router.post("/feed/{item_id}/save", response_model=WikiIngestResponse)
+async def save_to_vault(
+    item_id: int, settings: Annotated[Settings, Depends(get_settings)]
+) -> WikiIngestResponse:
+    """Send a feed item through KLIB-1 once (spec 006 Decision 4).
+
+    Claims the url first, so a double tap or a saved page never re-runs (and
+    re-pays for) the pipeline. Poll GET /wiki/ingest/{job_id} for progress.
+    """
+    _require_enabled(settings)
+    row = await _store_write(settings, lambda s: s.get_item(item_id))
+    if row is None:
+        raise HTTPException(status_code=404, detail=_NOT_FOUND)
+    url = str(row["url"])
+    try:
+        detect_content_type(url)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    page_exists = _page_exists(settings.vault_path, row["wiki_path"])
+    now_iso = datetime.now(UTC).isoformat()
+    claim = await _store_write(settings, lambda s: s.claim_save(url, now_iso, page_exists))
+    if not claim.ok or claim.token is None:
+        detail = (
+            f"already saved to {claim.wiki_path}"
+            if claim.reason == "saved"
+            else "save already in progress"
+        )
+        raise HTTPException(status_code=409, detail=detail)
+    token = claim.token
+
+    try:
+        # On the event loop: start_ingestion_job uses asyncio.create_task.
+        job_id = wiki.start_ingestion_job(url, on_complete=_save_callback(settings, url, token))
+    except Exception as exc:
+        logger.exception("Feed save could not start for %s", url)
+        await _store_write(settings, lambda s: s.release_save(url, token))
+        detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+        raise HTTPException(status_code=500, detail=detail) from exc
+
+    try:
+        await asyncio.to_thread(
+            _with_store, settings, lambda s: s.record_signal(item_id, "save", "save")
+        )
+    except sqlite3.Error:
+        # The job is running and feed_saves is the authoritative record.
+        logger.exception("Feed save signal not recorded for %s", url)
+
+    return WikiIngestResponse(job_id=job_id, status="fetching", message="Saving to vault")

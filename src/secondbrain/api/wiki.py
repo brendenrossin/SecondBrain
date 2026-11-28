@@ -6,6 +6,7 @@ import asyncio
 import logging
 import time
 import uuid
+from collections.abc import Callable
 
 from fastapi import APIRouter, HTTPException
 
@@ -95,8 +96,16 @@ def compute_wiki_suggestion(
     )
 
 
-def _start_ingestion_job(url: str) -> str:
-    """Create and launch an ingestion job; return the job_id."""
+def start_ingestion_job(
+    url: str, *, on_complete: Callable[[IngestionJob], None] | None = None
+) -> str:
+    """Create and launch an ingestion job; return the job_id.
+
+    Must be called on the event loop (it uses `asyncio.create_task`). Raises
+    HTTPException(500) if vault_path is unset and RuntimeError if the auditor
+    can't be built. `on_complete` runs once, in a finally, with the final job
+    (COMPLETE or FAILED); its exceptions are logged, never raised.
+    """
     from secondbrain.ingestion.fetcher import fetch_content
 
     settings = get_settings()
@@ -133,6 +142,12 @@ def _start_ingestion_job(url: str) -> str:
             logger.exception("Ingestion task failed for %s", url)
             job.status = JobStatus.FAILED
             job.error = str(exc)
+        finally:
+            if on_complete is not None:
+                try:
+                    await asyncio.to_thread(on_complete, job)
+                except Exception:
+                    logger.exception("Ingestion on_complete callback failed for %s", url)
 
     # Store task ref to prevent GC and silence "Task was destroyed" warnings
     task = asyncio.create_task(_run())
@@ -153,7 +168,7 @@ async def wiki_ingest(request: WikiIngestRequest) -> WikiIngestResponse:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     try:
-        job_id = _start_ingestion_job(request.url)
+        job_id = start_ingestion_job(request.url)
     except HTTPException:
         raise
     except Exception as exc:
