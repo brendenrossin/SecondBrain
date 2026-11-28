@@ -11,7 +11,7 @@ import sqlite3
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from secondbrain.feed.models import FeedItem
 from secondbrain.feed.text import strip_html
@@ -19,6 +19,27 @@ from secondbrain.feed.text import strip_html
 logger = logging.getLogger(__name__)
 
 _SCHEMA_VERSION = 2
+
+SignalChannel = Literal["thumb", "click", "save"]
+SignalValue = Literal["up", "down", "click", "save"]
+
+# One row per (url, channel). A different value replaces the row with a fresh
+# timestamp and snapshot; the same value is a no-op, so a re-sent vote keeps its
+# created_at and only the first click or save ever counts.
+_UPSERT_SIGNAL = """
+    INSERT INTO feed_signals (item_url, channel, value, source_label, keywords, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(item_url, channel) DO UPDATE SET
+        value = excluded.value,
+        source_label = excluded.source_label,
+        keywords = excluded.keywords,
+        created_at = excluded.created_at
+    WHERE feed_signals.value != excluded.value
+"""
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
 
 
 class FeedStore:
@@ -344,16 +365,91 @@ class FeedStore:
         )
         self.conn.commit()
 
+    # --- Signals (spec 006) -----------------------------------------------------
+    # Each write is one `with self.conn:` transaction and deliberately skips the
+    # `_run` reconnect-and-retry: a reconnect would roll back half of a
+    # multi-statement write and then replay only the rest.
+
+    def get_item(self, item_id: int) -> dict[str, Any] | None:
+        """The feed_items row for `item_id`, or None if the id is unknown."""
+        row = self._run("SELECT * FROM feed_items WHERE id = ?", (item_id,)).fetchone()
+        return dict(row) if row is not None else None
+
+    def _snapshot_keywords(self, row: dict[str, Any]) -> list[str]:
+        """The config keywords the item matched at rank time, from its rank_why.
+
+        Empty for rows ranked before spec 006, malformed JSON, or degraded mode.
+        Never reads the vault config.
+        """
+        raw = row.get("rank_why")
+        if raw is None:
+            logger.info("FeedStore: no rank_why for %s; snapshotting no keywords", row["url"])
+            return []
+        try:
+            return [str(k["keyword"]) for k in json.loads(raw)["keywords"]]
+        except (ValueError, TypeError, KeyError):
+            logger.info("FeedStore: unreadable rank_why for %s; no keywords", row["url"])
+            return []
+
+    def _write_signal(
+        self, row: dict[str, Any], channel: SignalChannel, value: SignalValue
+    ) -> None:
+        """Upsert one signal row inside the caller's transaction."""
+        self.conn.execute(
+            _UPSERT_SIGNAL,
+            (
+                row["url"],
+                channel,
+                value,
+                row["source_label"],
+                json.dumps(self._snapshot_keywords(row)),
+                _now().isoformat(),
+            ),
+        )
+
+    def set_vote(self, item_id: int, vote: Literal["up", "down", "none"]) -> bool:
+        """Set or clear the thumb. False if the id is unknown.
+
+        One transaction; raises sqlite3.Error on DB failure. "none" deletes only
+        the thumb row and is a no-op when there is none.
+        """
+        row = self.get_item(item_id)
+        if row is None:
+            return False
+        with self.conn:
+            if vote == "none":
+                self.conn.execute(
+                    "DELETE FROM feed_signals WHERE item_url = ? AND channel = 'thumb'",
+                    (row["url"],),
+                )
+            else:
+                self._write_signal(row, "thumb", vote)
+        return True
+
+    def record_signal(self, item_id: int, channel: SignalChannel, value: SignalValue) -> None:
+        """Record one signal with the rank-time snapshot. An unknown id is a no-op."""
+        row = self.get_item(item_id)
+        if row is None:
+            logger.info("FeedStore: no item %d for a %s signal", item_id, channel)
+            return
+        with self.conn:
+            self._write_signal(row, channel, value)
+
     def mark_clicked(self, item_id: int) -> str | None:
-        """Record a click. Returns the item's URL, or None if the id is unknown."""
-        row = self._run("SELECT url FROM feed_items WHERE id = ?", (item_id,)).fetchone()
+        """Record a click. Returns the item's URL, or None if the id is unknown.
+
+        The first click stamps clicked_at and writes the click signal, in one
+        transaction; later clicks change nothing.
+        """
+        row = self.get_item(item_id)
         if row is None:
             return None
-        self._run(
-            "UPDATE feed_items SET clicked_at = ? WHERE id = ?",
-            (datetime.now(UTC).isoformat(), item_id),
-        )
-        self.conn.commit()
+        with self.conn:
+            self.conn.execute(
+                "UPDATE feed_items SET clicked_at = COALESCE(clicked_at, ?) WHERE id = ?",
+                (_now().isoformat(), item_id),
+            )
+            self._write_signal(row, "click", "click")
         return str(row["url"])
 
     def prune_old(self, days: int = 30) -> int:

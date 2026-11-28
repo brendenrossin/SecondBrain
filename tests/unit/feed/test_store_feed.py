@@ -1,8 +1,13 @@
 import json
 import sqlite3
+import tempfile
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
+from hypothesis import settings as hyp_settings
+from hypothesis import strategies as st
+from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
 from secondbrain.feed.models import FeedItem
 from secondbrain.stores.feed import FeedStore
@@ -459,7 +464,7 @@ def _columns(store):
 
 
 def _fail_alter(monkeypatch):
-    def boom(self):
+    def boom(_self):
         raise sqlite3.OperationalError("database is locked")
 
     monkeypatch.setattr(FeedStore, "_add_rank_why_column", boom)
@@ -511,12 +516,12 @@ class TestStoreMigration:
 
     def test_an_unrelated_alter_error_is_not_mistaken_for_the_race(self, tmp_path, monkeypatch):
         path = _legacy_db(tmp_path, 1)
-        monkeypatch.setattr(FeedStore, "_feed_item_columns", lambda self: {"id"})
-        monkeypatch.setattr(
-            FeedStore,
-            "_alter_add_rank_why",
-            lambda self: (_ for _ in ()).throw(sqlite3.OperationalError("disk I/O error")),
-        )
+
+        def disk_error(_self):
+            raise sqlite3.OperationalError("disk I/O error")
+
+        monkeypatch.setattr(FeedStore, "_feed_item_columns", lambda _self: {"id"})
+        monkeypatch.setattr(FeedStore, "_alter_add_rank_why", disk_error)
         store = FeedStore(path)
         assert _version(store) == 1
         store.close()
@@ -559,6 +564,7 @@ class TestStoreMigration:
 
 
 # --- Spec 006: rank_why persistence ------------------------------------------------
+
 
 def _why(keywords=("agents",), score=1.2):
     return {
@@ -627,3 +633,321 @@ class TestRankWhyPersistence:
         assert "rank_why" not in store.get_recent()[0]
         assert {r["url"] for r in store.get_recent()} == {"https://x/1", "https://x/new"}
         store.close()
+
+
+# --- Spec 006: signals ---------------------------------------------------------------
+
+
+class FaultyConn:
+    """A real connection that raises OperationalError on statements containing `needle`.
+
+    Delegates the context-manager protocol so `with self.conn:` commits or rolls
+    back the real transaction.
+    """
+
+    def __init__(self, real, needle):
+        self._real = real
+        self._needle = needle
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def __enter__(self):
+        return self._real.__enter__()
+
+    def __exit__(self, *exc):
+        return self._real.__exit__(*exc)
+
+    def execute(self, sql, params=()):
+        if self._needle in sql:
+            raise sqlite3.OperationalError("disk I/O error")
+        return self._real.execute(sql, params)
+
+
+def _signals(store, url=None):
+    sql = "SELECT * FROM feed_signals" + (" WHERE item_url = ?" if url else "")
+    rows = store.conn.execute(sql, (url,) if url else ()).fetchall()
+    return {r["channel"]: dict(r) for r in rows}
+
+
+def _id(store, url):
+    return store.conn.execute("SELECT id FROM feed_items WHERE url = ?", (url,)).fetchone()["id"]
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """Controls the store's clock: set clock.now to a datetime."""
+
+    class Clock:
+        now = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
+
+    c = Clock()
+    monkeypatch.setattr("secondbrain.stores.feed._now", lambda: c.now)
+    return c
+
+
+class TestGetItem:
+    def test_returns_the_row(self, tmp_path):
+        store = _store(tmp_path)
+        store.add_items([_ranked("u1")])
+        assert store.get_item(_id(store, "u1"))["url"] == "u1"
+        store.close()
+
+    def test_unknown_id_is_none(self, tmp_path):
+        assert _store(tmp_path).get_item(99999) is None
+
+
+class TestVotes:
+    def test_upvote_records_a_thumb_with_the_rank_time_snapshot_case_preserved(self, tmp_path):
+        store = _store(tmp_path)
+        store.add_items([_ranked("u1", _why(("agents", "Claude")), source="Simon Willison")])
+        assert store.set_vote(_id(store, "u1"), "up") is True
+        rows = store.conn.execute("SELECT * FROM feed_signals WHERE item_url = 'u1'").fetchall()
+        assert len(rows) == 1
+        row = rows[0]
+        assert (row["channel"], row["value"], row["source_label"]) == (
+            "thumb",
+            "up",
+            "Simon Willison",
+        )
+        assert json.loads(row["keywords"]) == ["agents", "Claude"]
+        store.close()
+
+    def test_resending_keeps_the_timestamp_and_a_change_refreshes_it(self, tmp_path, clock):
+        store = _store(tmp_path)
+        store.add_items([_ranked("u1", _why(("agents",)))])
+        item_id = _id(store, "u1")
+        t0 = clock.now
+        store.set_vote(item_id, "up")
+
+        clock.now = t0 + timedelta(hours=1)
+        store.set_vote(item_id, "up")
+        assert _signals(store, "u1")["thumb"]["created_at"] == t0.isoformat()
+
+        # A re-rank between votes changes the snapshot a vote change picks up.
+        store.add_items([_ranked("u1", _why(("Claude",)))])
+        clock.now = t0 + timedelta(hours=2)
+        store.set_vote(item_id, "down")
+        thumb = _signals(store, "u1")["thumb"]
+        assert thumb["value"] == "down"
+        assert thumb["created_at"] == (t0 + timedelta(hours=2)).isoformat()
+        assert json.loads(thumb["keywords"]) == ["Claude"]
+        store.close()
+
+    def test_clearing_a_vote_leaves_click_and_save_alone(self, tmp_path):
+        store = _store(tmp_path)
+        store.add_items([_ranked("u1")])
+        item_id = _id(store, "u1")
+        store.mark_clicked(item_id)
+        store.record_signal(item_id, "save", "save")
+        store.set_vote(item_id, "up")
+        before = _signals(store, "u1")
+
+        assert store.set_vote(item_id, "none") is True
+        after = _signals(store, "u1")
+        assert "thumb" not in after
+        assert after["click"] == before["click"]
+        assert after["save"] == before["save"]
+
+        assert store.set_vote(item_id, "none") is True
+        assert _signals(store, "u1") == after
+        store.close()
+
+    def test_a_row_ranked_before_this_release_votes_with_empty_keywords(self, tmp_path, caplog):
+        store = _store(tmp_path)
+        store.add_items([_item("https://x/old")])  # rank_why NULL
+        with caplog.at_level("INFO", logger="secondbrain.stores.feed"):
+            store.set_vote(_id(store, "https://x/old"), "up")
+        assert json.loads(_signals(store, "https://x/old")["thumb"]["keywords"]) == []
+        assert any("https://x/old" in r.getMessage() for r in caplog.records)
+        store.close()
+
+    def test_malformed_rank_why_snapshots_empty_keywords(self, tmp_path):
+        store = _store(tmp_path)
+        store.add_items([_item("u1")])
+        store.conn.execute("UPDATE feed_items SET rank_why = '{not json'")
+        store.conn.commit()
+        store.set_vote(_id(store, "u1"), "up")
+        assert json.loads(_signals(store, "u1")["thumb"]["keywords"]) == []
+        store.close()
+
+    def test_degraded_mode_votes_with_empty_keywords(self, tmp_path, monkeypatch):
+        path = _legacy_db(tmp_path, 1)
+        _fail_alter(monkeypatch)
+        store = FeedStore(path)
+        assert store.set_vote(_id(store, "https://x/1"), "up") is True
+        assert json.loads(_signals(store, "https://x/1")["thumb"]["keywords"]) == []
+        store.close()
+
+    def test_voting_on_an_unknown_item_writes_nothing(self, tmp_path):
+        store = _store(tmp_path)
+        assert store.set_vote(99999, "up") is False
+        assert _signals(store) == {}
+        store.close()
+
+    def test_a_database_failure_on_vote_raises_and_writes_nothing(self, tmp_path):
+        store = _store(tmp_path)
+        store.add_items([_ranked("u1")])
+        item_id = _id(store, "u1")
+        store._conn = FaultyConn(store.conn, "INSERT INTO feed_signals")  # type: ignore[assignment]
+        with pytest.raises(sqlite3.OperationalError):
+            store.set_vote(item_id, "up")
+        store._conn = store._conn._real
+        assert store.conn.in_transaction is False
+        assert _signals(store) == {}
+        store.close()
+
+
+class TestClicks:
+    def test_only_the_first_click_is_a_signal_with_the_snapshot(self, tmp_path, clock):
+        store = _store(tmp_path)
+        store.add_items([_ranked("u1", _why(("agents",)), source="Latent Space")])
+        item_id = _id(store, "u1")
+        first = clock.now
+        assert store.mark_clicked(item_id) == "u1"
+        clock.now = first + timedelta(minutes=5)
+        assert store.mark_clicked(item_id) == "u1"
+
+        rows = store.conn.execute("SELECT * FROM feed_signals WHERE item_url = 'u1'").fetchall()
+        assert [(r["channel"], r["value"]) for r in rows] == [("click", "click")]
+        assert rows[0]["source_label"] == "Latent Space"
+        assert json.loads(rows[0]["keywords"]) == ["agents"]
+        assert rows[0]["created_at"] == first.isoformat()
+        assert store.get_item(item_id)["clicked_at"] == first.isoformat()
+        store.close()
+
+    def test_a_click_is_atomic(self, tmp_path):
+        store = _store(tmp_path)
+        store.add_items([_ranked("u1")])
+        item_id = _id(store, "u1")
+        store._conn = FaultyConn(store.conn, "INSERT INTO feed_signals")  # type: ignore[assignment]
+        with pytest.raises(sqlite3.OperationalError):
+            store.mark_clicked(item_id)
+        store._conn = store._conn._real
+        assert store.get_item(item_id)["clicked_at"] is None
+        assert _signals(store) == {}
+        store.close()
+
+    def test_clicking_an_unknown_item_writes_nothing(self, tmp_path):
+        store = _store(tmp_path)
+        assert store.mark_clicked(99999) is None
+        assert _signals(store) == {}
+        store.close()
+
+
+class TestRecordSignal:
+    def test_a_save_signal_carries_the_snapshot(self, tmp_path):
+        store = _store(tmp_path)
+        store.add_items([_ranked("u1", _why(("eval",)), source="Import AI")])
+        store.record_signal(_id(store, "u1"), "save", "save")
+        save = _signals(store, "u1")["save"]
+        assert (save["value"], save["source_label"]) == ("save", "Import AI")
+        assert json.loads(save["keywords"]) == ["eval"]
+        store.close()
+
+    def test_a_repeat_save_signal_keeps_the_first_row(self, tmp_path, clock):
+        store = _store(tmp_path)
+        store.add_items([_ranked("u1")])
+        item_id = _id(store, "u1")
+        first = clock.now
+        store.record_signal(item_id, "save", "save")
+        clock.now = first + timedelta(hours=1)
+        store.record_signal(item_id, "save", "save")
+        assert _signals(store, "u1")["save"]["created_at"] == first.isoformat()
+        store.close()
+
+    def test_an_unknown_item_is_a_noop(self, tmp_path):
+        store = _store(tmp_path)
+        store.record_signal(99999, "save", "save")
+        assert _signals(store) == {}
+        store.close()
+
+
+# --- Property: one signal per channel (RuleBasedStateMachine) ---------------------
+
+
+class _InsertNotUpsertStore(FeedStore):
+    """Planted bug: set_vote inserts (keeping the first vote) instead of upserting."""
+
+    def set_vote(self, item_id, vote):
+        row = self.get_item(item_id)
+        if row is None:
+            return False
+        with self.conn:
+            if vote == "none":
+                self.conn.execute(
+                    "DELETE FROM feed_signals WHERE item_url = ? AND channel = 'thumb'",
+                    (row["url"],),
+                )
+            else:
+                self.conn.execute(
+                    """INSERT OR IGNORE INTO feed_signals
+                       (item_url, channel, value, source_label, created_at)
+                       VALUES (?, 'thumb', ?, ?, 'now')""",
+                    (row["url"], vote, row["source_label"]),
+                )
+        return True
+
+
+class SignalMachine(RuleBasedStateMachine):
+    store_cls: type[FeedStore] = FeedStore
+
+    def __init__(self):
+        super().__init__()
+        self._dir = tempfile.TemporaryDirectory()
+        self.store = self.store_cls(Path(self._dir.name) / "feed.db")
+        self.store.add_items([_ranked("u1")])
+        self.item_id = _id(self.store, "u1")
+        self.oracle = {"thumb": None, "click": False, "save": False}
+
+    @rule(vote=st.sampled_from(["up", "down", "none"]))
+    def vote(self, vote):
+        assert self.store.set_vote(self.item_id, vote) is True
+        self.oracle["thumb"] = None if vote == "none" else vote
+
+    @rule()
+    def click(self):
+        self.store.mark_clicked(self.item_id)
+        self.oracle["click"] = True
+
+    @rule()
+    def save(self):
+        self.store.record_signal(self.item_id, "save", "save")
+        self.oracle["save"] = True
+
+    @invariant()
+    def matches_the_oracle(self):
+        rows = self.store.conn.execute(
+            "SELECT channel, value FROM feed_signals WHERE item_url = 'u1'"
+        ).fetchall()
+        channels = [r["channel"] for r in rows]
+        assert len(channels) == len(set(channels))
+        by_channel = {r["channel"]: r["value"] for r in rows}
+        assert by_channel.get("thumb") == self.oracle["thumb"]
+        assert ("click" in by_channel) == self.oracle["click"]
+        assert ("save" in by_channel) == self.oracle["save"]
+
+    def teardown(self):
+        self.store.close()
+        self._dir.cleanup()
+
+
+TestSignalMachine = SignalMachine.TestCase
+TestSignalMachine.settings = hyp_settings(max_examples=50, stateful_step_count=20, deadline=None)
+
+
+def test_signal_machine_planted_bug_control_fails():
+    """Deterministic witness: up then down must expose an insert-not-upsert set_vote."""
+
+    class Buggy(SignalMachine):
+        store_cls = _InsertNotUpsertStore
+
+    machine = Buggy()
+    try:
+        machine.vote("up")
+        machine.matches_the_oracle()
+        machine.vote("down")
+        with pytest.raises(AssertionError):
+            machine.matches_the_oracle()
+    finally:
+        machine.teardown()
