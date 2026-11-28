@@ -795,12 +795,12 @@ Build base: eda45b3bf13957f1cb12e768122fef3bd5b850ae
 - [x] 7.1 FEED-2 ROADMAP row: slice 1 = spec 006, slice 2 = a future spec after the day-28 check (ADR-013) — files: `docs/ROADMAP.md` — done when: the row is updated and `git diff --stat` shows only that file for this step.
 
 ### Verification
-- [ ] ruff clean: `uv run ruff check src tests` and `uv run ruff format --check src tests`.
-- [ ] mypy clean on the touched modules (`make typecheck`).
-- [ ] The full pytest suite is green: `uv run python -m pytest -q` (paste the summary line; expect ≥ 1162 + new).
-- [ ] Frontend: `npm test`, `npm run lint` and `npm run build` are green in `frontend/`.
-- [ ] Import smoke test: `uv run python -c "from secondbrain.stores.feed import FeedStore, SaveClaim; from secondbrain.api.wiki import start_ingestion_job"`.
-- [ ] Live migration check: back up the live db (`cp data/feed.db data/feed.db.bak-006`), then open it with `uv run python -c "from pathlib import Path; from secondbrain.stores.feed import FeedStore; s=FeedStore(Path('data/feed.db')); s.get_recent(1); print(s.conn.execute('PRAGMA user_version').fetchone()[0])"`. It prints `2`.
+- [x] ruff clean: `uv run ruff check src tests` and `uv run ruff format --check src tests`.
+- [x] mypy clean on the touched modules (`make typecheck`).
+- [x] The full pytest suite is green: `uv run python -m pytest -q` (paste the summary line; expect ≥ 1162 + new).
+- [x] Frontend: `npm test`, `npm run lint` and `npm run build` are green in `frontend/`.
+- [x] Import smoke test: `uv run python -c "from secondbrain.stores.feed import FeedStore, SaveClaim; from secondbrain.api.wiki import start_ingestion_job"`.
+- [x] Live migration check: back up the live db (`cp data/feed.db data/feed.db.bak-006`), then open it with `uv run python -c "from pathlib import Path; from secondbrain.stores.feed import FeedStore; s=FeedStore(Path('data/feed.db')); s.get_recent(1); print(s.conn.execute('PRAGMA user_version').fetchone()[0])"`. It prints `2`.
 
 ### Rollout
 - [ ] R.1 Restart the API (launchd unload/kill/load per MEMORY.md); `curl -s http://localhost:8000/health` returns ok.

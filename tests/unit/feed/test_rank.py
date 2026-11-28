@@ -226,7 +226,6 @@ def _feed1_score(item, interests, now_ts):
 )
 def test_order_matches_feed1_oracle(items, interests):
     expected = [
-        i.url
-        for i in sorted(items, key=lambda i: _feed1_score(i, interests, NOW), reverse=True)
+        i.url for i in sorted(items, key=lambda i: _feed1_score(i, interests, NOW), reverse=True)
     ]
     assert [i.url for i in rank_items(list(items), interests, now_ts=NOW)] == expected

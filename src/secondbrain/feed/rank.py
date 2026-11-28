@@ -85,25 +85,25 @@ def _interest_patterns(interests: dict[str, float]) -> list[tuple[str, re.Patter
 
 
 def score_item(item: FeedItem, interests: dict[str, float], now_ts: float) -> float:
-    return _score_with(item, _interest_patterns(interests), now_ts)["score"]
+    score, _why = _score_with(item, _interest_patterns(interests), now_ts)
+    return score
 
 
 def _score_with(
     item: FeedItem, patterns: list[tuple[str, re.Pattern[str], float]], now_ts: float
-) -> dict[str, Any]:
+) -> tuple[float, dict[str, Any]]:
     """The score and its breakdown: score = trust * (1 + sum of weights) * recency."""
     haystack = f"{item.title} {item.snippet}".lower()
-    matched = [
-        {"keyword": kw, "weight": w} for kw, pattern, w in patterns if pattern.search(haystack)
-    ]
+    matched = [(kw, w) for kw, pattern, w in patterns if pattern.search(haystack)]
     recency = recency_decay(item.published_at, now_ts)
-    interest_match = 1.0 + sum(m["weight"] for m in matched)
-    return {
+    score = item.trust * (1.0 + sum(w for _, w in matched)) * recency
+    why = {
         "trust": item.trust,
-        "keywords": matched,
+        "keywords": [{"keyword": kw, "weight": w} for kw, w in matched],
         "recency": recency,
-        "score": item.trust * interest_match * recency,
+        "score": score,
     }
+    return score, why
 
 
 def rank_items(
@@ -112,8 +112,7 @@ def rank_items(
     now = now_ts if now_ts is not None else datetime.now(UTC).timestamp()
     patterns = _interest_patterns(interests)
     for it in items:
-        it.rank_why = _score_with(it, patterns, now)
-        it.score = it.rank_why["score"]
+        it.score, it.rank_why = _score_with(it, patterns, now)
     return sorted(items, key=lambda i: i.score, reverse=True)
 
 
