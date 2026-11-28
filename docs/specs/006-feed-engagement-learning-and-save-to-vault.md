@@ -792,7 +792,7 @@ Build base: eda45b3bf13957f1cb12e768122fef3bd5b850ae
 - [x] 6.2 `FeedLink` gets the optional `item` prop. The row becomes a container: anchor plus sibling 👍/👎/💾/why, optimistic toggle with revert, re-tap → `none`, save states including handling the 409, and the why disclosure. Only `FeedBlock`'s summarized sections pass `item`; `feed/page.tsx` stays unchanged. Write `FeedBlock.test.tsx` covering every "Feed row controls" scenario — files: `frontend/src/components/feed/FeedBlock.tsx`, `frontend/src/components/feed/FeedBlock.test.tsx` — done when: `npm test` is green, and `npm run build` and `npm run lint` succeed.
 
 ### Phase 7 — Docs
-- [ ] 7.1 FEED-2 ROADMAP row: slice 1 = spec 006, slice 2 = a future spec after the day-28 check (ADR-013) — files: `docs/ROADMAP.md` — done when: the row is updated and `git diff --stat` shows only that file for this step.
+- [x] 7.1 FEED-2 ROADMAP row: slice 1 = spec 006, slice 2 = a future spec after the day-28 check (ADR-013) — files: `docs/ROADMAP.md` — done when: the row is updated and `git diff --stat` shows only that file for this step.
 
 ### Verification
 - [ ] ruff clean: `uv run ruff check src tests` and `uv run ruff format --check src tests`.
