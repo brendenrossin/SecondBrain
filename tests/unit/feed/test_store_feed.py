@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import tempfile
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
 from secondbrain.feed.models import FeedItem
-from secondbrain.stores.feed import FeedStore
+from secondbrain.stores.feed import FeedStore, SaveClaim
 
 
 def _item(url, title="t", type="ai", score=1.0, summary=None):
@@ -951,3 +952,228 @@ def test_signal_machine_planted_bug_control_fails():
             machine.matches_the_oracle()
     finally:
         machine.teardown()
+
+
+# --- Spec 006: save claims -----------------------------------------------------------
+
+
+T0 = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
+
+
+def _iso(dt):
+    return dt.isoformat()
+
+
+def _save_row(store, url):
+    row = store.conn.execute("SELECT * FROM feed_saves WHERE url = ?", (url,)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def _seed_save(store, url, requested_at, completed_at=None, wiki_path=None, error=None):
+    store.conn.execute(
+        "INSERT INTO feed_saves VALUES (?, ?, ?, ?, ?)",
+        (url, requested_at, completed_at, wiki_path, error),
+    )
+    store.conn.commit()
+
+
+class TestClaimSave:
+    def test_a_fresh_url_is_claimed_with_its_token(self, tmp_path):
+        store = _store(tmp_path)
+        claim = store.claim_save("u1", _iso(T0), page_exists=False)
+        assert claim == SaveClaim(ok=True, token=_iso(T0))
+        assert _save_row(store, "u1") == {
+            "url": "u1",
+            "requested_at": _iso(T0),
+            "completed_at": None,
+            "wiki_path": None,
+            "error": None,
+        }
+        store.close()
+
+    def test_a_claim_over_an_error_row_resets_it(self, tmp_path):
+        store = _store(tmp_path)
+        _seed_save(store, "u1", _iso(T0 - timedelta(minutes=1)), error="blocked")
+        claim = store.claim_save("u1", _iso(T0), page_exists=False)
+        assert claim.ok and claim.token == _iso(T0)
+        row = _save_row(store, "u1")
+        assert (row["requested_at"], row["error"], row["completed_at"]) == (_iso(T0), None, None)
+        store.close()
+
+    @pytest.mark.parametrize(
+        ("age", "ok"),
+        [
+            (timedelta(minutes=14, seconds=59), False),
+            (timedelta(minutes=15), True),
+            (timedelta(minutes=16), True),
+        ],
+    )
+    def test_a_stale_pending_claim_becomes_claimable_at_15_minutes(self, tmp_path, age, ok):
+        store = _store(tmp_path)
+        _seed_save(store, "u1", _iso(T0 - age))
+        claim = store.claim_save("u1", _iso(T0), page_exists=False)
+        if ok:
+            assert claim == SaveClaim(ok=True, token=_iso(T0))
+        else:
+            assert claim == SaveClaim(ok=False, token=None, reason="in_progress")
+            assert _save_row(store, "u1")["requested_at"] == _iso(T0 - age)
+        store.close()
+
+    def test_a_saved_page_that_exists_is_not_claimable(self, tmp_path):
+        store = _store(tmp_path)
+        _seed_save(store, "u1", _iso(T0 - timedelta(days=1)), _iso(T0), "Wiki/x.md")
+        claim = store.claim_save("u1", _iso(T0), page_exists=True)
+        assert claim == SaveClaim(ok=False, token=None, reason="saved", wiki_path="Wiki/x.md")
+        store.close()
+
+    def test_a_saved_page_that_is_gone_is_claimable(self, tmp_path):
+        store = _store(tmp_path)
+        _seed_save(store, "u1", _iso(T0 - timedelta(days=1)), _iso(T0), "Wiki/x.md")
+        claim = store.claim_save("u1", _iso(T0), page_exists=False)
+        assert claim.ok
+        row = _save_row(store, "u1")
+        assert (row["completed_at"], row["wiki_path"]) == (None, None)
+        store.close()
+
+
+class TestSaveLifecycle:
+    def test_release_removes_only_the_matching_claim(self, tmp_path):
+        store = _store(tmp_path)
+        store.claim_save("u1", _iso(T0), page_exists=False)
+        store.release_save("u1", "some other token")
+        assert _save_row(store, "u1") is not None
+        store.release_save("u1", _iso(T0))
+        assert _save_row(store, "u1") is None
+        store.close()
+
+    def test_complete_sets_the_path_and_clears_the_error(self, tmp_path, clock):
+        store = _store(tmp_path)
+        _seed_save(store, "u1", _iso(T0), error=None)
+        store.complete_save("u1", _iso(T0), "Wiki/x.md")
+        row = _save_row(store, "u1")
+        assert (row["wiki_path"], row["error"]) == ("Wiki/x.md", None)
+        assert row["completed_at"] == clock.now.isoformat()
+        store.close()
+
+    def test_fail_records_the_error(self, tmp_path):
+        store = _store(tmp_path)
+        store.claim_save("u1", _iso(T0), page_exists=False)
+        store.fail_save("u1", _iso(T0), "Content blocked by safety audit: x")
+        assert _save_row(store, "u1")["error"] == "Content blocked by safety audit: x"
+        store.close()
+
+    @pytest.mark.parametrize("outcome", ["fail", "complete"])
+    def test_a_late_callback_from_a_superseded_claim_changes_nothing(self, tmp_path, outcome):
+        store = _store(tmp_path)
+        token_a = _iso(T0 - timedelta(minutes=20))
+        _seed_save(store, "u1", token_a)
+        token_b = store.claim_save("u1", _iso(T0), page_exists=False).token
+        assert token_b == _iso(T0)
+        before = _save_row(store, "u1")
+
+        if outcome == "fail":
+            store.fail_save("u1", token_a, "boom")
+        else:
+            store.complete_save("u1", token_a, "Wiki/x.md")
+
+        assert _save_row(store, "u1") == before
+        store.close()
+
+
+class TestSaveStateOnRead:
+    def _state(self, store, url):
+        return next(r for r in store.get_recent() if r["url"] == url)
+
+    def test_save_state_mapping(self, tmp_path, clock):
+        clock.now = T0
+        store = _store(tmp_path)
+        urls = ["none", "pending", "stale", "edge", "failed", "saved"]
+        store.add_items([_ranked(u) for u in urls])
+        _seed_save(store, "pending", _iso(T0 - timedelta(minutes=14, seconds=59)))
+        _seed_save(store, "stale", _iso(T0 - timedelta(minutes=16)))
+        _seed_save(store, "edge", _iso(T0 - timedelta(minutes=15)))
+        _seed_save(store, "failed", _iso(T0), error="blocked")
+        _seed_save(store, "saved", _iso(T0), _iso(T0), "Wiki/x.md")
+
+        got = {u: self._state(store, u) for u in urls}
+        assert {u: r["save_state"] for u, r in got.items()} == {
+            "none": "none",
+            "pending": "pending",
+            "stale": "failed",
+            "edge": "failed",
+            "failed": "failed",
+            "saved": "saved",
+        }
+        assert got["saved"]["wiki_path"] == "Wiki/x.md"
+        assert got["failed"]["save_error"] == "blocked"
+        assert got["none"]["wiki_path"] is None and got["none"]["save_error"] is None
+        store.close()
+
+    def test_vote_is_on_the_row(self, tmp_path):
+        store = _store(tmp_path)
+        store.add_items([_ranked("u1"), _ranked("u2")])
+        store.set_vote(_id(store, "u1"), "down")
+        assert self._state(store, "u1")["vote"] == "down"
+        assert self._state(store, "u2")["vote"] is None
+        store.close()
+
+    def test_vote_and_saved_state_survive_the_item_prune(self, tmp_path):
+        store = _store(tmp_path)
+        store.add_items([_ranked("u1")])
+        store.set_vote(_id(store, "u1"), "up")
+        _seed_save(store, "u1", _iso(T0), _iso(T0), "Wiki/x.md")
+        old = (datetime.now(UTC) - timedelta(days=31)).isoformat()
+        store.conn.execute("UPDATE feed_items SET fetched_at = ?", (old,))
+        store.conn.commit()
+
+        assert store.prune_old(30) == 1
+        store.add_items([_ranked("u1")])
+        row = self._state(store, "u1")
+        assert (row["vote"], row["save_state"], row["wiki_path"]) == ("up", "saved", "Wiki/x.md")
+        store.close()
+
+
+def _race(path, url, now_iso):
+    """Two stores on one db claim `url` at the same instant."""
+    barrier = threading.Barrier(2)
+    results: list[SaveClaim] = []
+    errors: list[BaseException] = []
+    lock = threading.Lock()
+
+    def claim():
+        store = FeedStore(path)
+        try:
+            _ = store.conn  # connect (and migrate) before the race starts
+            barrier.wait()
+            result = store.claim_save(url, now_iso, page_exists=False)
+            with lock:
+                results.append(result)
+        except BaseException as exc:  # surfaced below
+            errors.append(exc)
+        finally:
+            store.close()
+
+    threads = [threading.Thread(target=claim) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    return results
+
+
+def test_claim_save_is_exclusive_under_concurrency(tmp_path):
+    path = tmp_path / "feed.db"
+    setup = FeedStore(path)
+    stale = _iso(T0 - timedelta(minutes=30))
+    for i in range(50):
+        _seed_save(setup, f"error-{i}", stale, error="blocked")
+        _seed_save(setup, f"stale-{i}", stale)
+    setup.close()
+
+    for i in range(50):
+        for url in (f"fresh-{i}", f"error-{i}", f"stale-{i}"):
+            results = _race(path, url, _iso(T0))
+            assert sorted(r.ok for r in results) == [False, True], (url, results)
+            loser = next(r for r in results if not r.ok)
+            assert loser.reason == "in_progress", (url, loser)

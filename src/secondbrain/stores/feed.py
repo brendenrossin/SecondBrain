@@ -9,6 +9,7 @@ import json
 import logging
 import sqlite3
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
@@ -38,8 +39,46 @@ _UPSERT_SIGNAL = """
 """
 
 
+# A claim with no completion after this long is treated as lost (e.g. the API
+# restarted mid-job): it reads as "failed" and can be claimed again.
+_SAVE_STALE_AFTER = timedelta(minutes=15)
+
+# One conditional upsert, so a claim is exclusive across connections without locks
+# (spec 006 Decision 4). Claimable: a failed save, a stale pending claim, or a
+# completed save whose page is gone from the vault.
+_CLAIM_SAVE = """
+    INSERT INTO feed_saves (url, requested_at) VALUES (?, ?)
+    ON CONFLICT(url) DO UPDATE SET requested_at = excluded.requested_at,
+                                   completed_at = NULL, wiki_path = NULL, error = NULL
+    WHERE feed_saves.error IS NOT NULL
+       OR (feed_saves.completed_at IS NULL AND feed_saves.requested_at <= ?)
+       OR (feed_saves.completed_at IS NOT NULL AND ? = 0)
+"""
+
+
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+@dataclass(frozen=True)
+class SaveClaim:
+    """The outcome of claim_save."""
+
+    ok: bool
+    token: str | None  # the claim's requested_at when ok
+    reason: Literal["saved", "in_progress"] | None = None
+    wiki_path: str | None = None  # set when reason == "saved"
+
+
+def _save_state(row: dict[str, Any], stale_before: str) -> str:
+    """saved | failed | pending | none, from the joined feed_saves columns (Decision 7)."""
+    if row["save_requested_at"] is None:
+        return "none"
+    if row["save_completed_at"] is not None:
+        return "saved"
+    if row["save_error"] is not None or row["save_requested_at"] <= stale_before:
+        return "failed"
+    return "pending"
 
 
 class FeedStore:
@@ -329,11 +368,31 @@ class FeedStore:
 
         Ordering by score alone would let a high-scoring item from an earlier run
         outrank everything fetched since, turning the feed into a museum.
+
+        Each row also carries `vote` ("up" | "down" | None), `save_state`
+        ("saved" | "failed" | "pending" | "none"), `wiki_path` and `save_error`.
         """
         rows = self._run(
-            "SELECT * FROM feed_items ORDER BY fetched_at DESC, score DESC LIMIT ?", (limit,)
+            """SELECT fi.*,
+                      t.value AS vote,
+                      s.requested_at AS save_requested_at,
+                      s.completed_at AS save_completed_at,
+                      s.wiki_path AS wiki_path,
+                      s.error AS save_error
+               FROM feed_items fi
+               LEFT JOIN feed_signals t ON t.item_url = fi.url AND t.channel = 'thumb'
+               LEFT JOIN feed_saves s ON s.url = fi.url
+               ORDER BY fi.fetched_at DESC, fi.score DESC LIMIT ?""",
+            (limit,),
         ).fetchall()
-        return [dict(row) for row in rows]
+        stale_before = (_now() - _SAVE_STALE_AFTER).isoformat()
+        out = []
+        for row in rows:
+            item = dict(row)
+            item["save_state"] = _save_state(item, stale_before)
+            del item["save_requested_at"], item["save_completed_at"]
+            out.append(item)
+        return out
 
     def get_summarized_since(self, since_iso: str, limit: int = 50) -> list[dict[str, Any]]:
         """Summarized items from refreshes at or after `since_iso`.
@@ -451,6 +510,52 @@ class FeedStore:
             )
             self._write_signal(row, "click", "click")
         return str(row["url"])
+
+    # --- Save claims (spec 006 Decision 4) ---------------------------------------
+    # Every lifecycle update is keyed on the claim token (its requested_at), so a
+    # late callback from a superseded claim changes nothing.
+
+    def claim_save(self, url: str, now_iso: str, page_exists: bool) -> SaveClaim:
+        """Claim `url` for a save job with one conditional upsert; exclusive across connections.
+
+        `page_exists` says whether a completed save's page is still in the vault.
+        Raises sqlite3.Error on DB failure.
+        """
+        stale_before = (datetime.fromisoformat(now_iso) - _SAVE_STALE_AFTER).isoformat()
+        with self.conn:
+            cursor = self.conn.execute(_CLAIM_SAVE, (url, now_iso, stale_before, int(page_exists)))
+            if cursor.rowcount == 1:
+                return SaveClaim(ok=True, token=now_iso)
+            row = self.conn.execute(
+                "SELECT completed_at, wiki_path FROM feed_saves WHERE url = ?", (url,)
+            ).fetchone()
+        if row is not None and row["completed_at"] is not None:
+            return SaveClaim(ok=False, token=None, reason="saved", wiki_path=row["wiki_path"])
+        return SaveClaim(ok=False, token=None, reason="in_progress")
+
+    def release_save(self, url: str, token: str) -> None:
+        """Drop a claim whose job never started."""
+        with self.conn:
+            self.conn.execute(
+                "DELETE FROM feed_saves WHERE url = ? AND requested_at = ?", (url, token)
+            )
+
+    def complete_save(self, url: str, token: str, wiki_path: str) -> None:
+        """Mark the claim saved at the vault-relative `wiki_path`."""
+        with self.conn:
+            self.conn.execute(
+                """UPDATE feed_saves SET completed_at = ?, wiki_path = ?, error = NULL
+                   WHERE url = ? AND requested_at = ?""",
+                (_now().isoformat(), wiki_path, url, token),
+            )
+
+    def fail_save(self, url: str, token: str, error: str) -> None:
+        """Record the job's error on the claim; it becomes retryable."""
+        with self.conn:
+            self.conn.execute(
+                "UPDATE feed_saves SET error = ? WHERE url = ? AND requested_at = ?",
+                (error, url, token),
+            )
 
     def prune_old(self, days: int = 30) -> int:
         """Delete items fetched more than `days` ago. Returns the number removed."""
