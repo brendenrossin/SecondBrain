@@ -305,7 +305,7 @@ class TestPlainTextBackfill:
     def test_marks_the_database_migrated(self, tmp_path):
         store = self._seed_raw(tmp_path, "<p>x</p>", "<p>y</p>")
         store.get_recent()
-        assert int(store.conn.execute("PRAGMA user_version").fetchone()[0]) == 1
+        assert int(store.conn.execute("PRAGMA user_version").fetchone()[0]) == 2
         store.close()
 
     def test_does_not_rerun_once_migrated(self, tmp_path):
@@ -341,7 +341,7 @@ class TestPlainTextBackfill:
     def test_fresh_database_is_marked_current(self, tmp_path):
         store = _store(tmp_path)
         store.get_recent()
-        assert int(store.conn.execute("PRAGMA user_version").fetchone()[0]) == 1
+        assert int(store.conn.execute("PRAGMA user_version").fetchone()[0]) == 2
         store.close()
 
 
@@ -404,3 +404,154 @@ class TestBackfillFailureSafety:
         assert len(second.get_recent()) == 2
         second.close()
         first.close()
+
+
+# --- Spec 006: Store migration ---------------------------------------------------
+
+_LEGACY_FEED_ITEMS = """
+    CREATE TABLE feed_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        url TEXT NOT NULL UNIQUE,
+        source_label TEXT NOT NULL,
+        type TEXT NOT NULL,
+        title TEXT NOT NULL,
+        snippet TEXT,
+        published_at TEXT,
+        fetched_at TEXT NOT NULL,
+        score REAL NOT NULL DEFAULT 0,
+        summary TEXT,
+        shown_at TEXT,
+        clicked_at TEXT
+    )
+"""
+
+
+def _legacy_db(tmp_path, version, *, title="A &amp; B", with_rank_why=False):
+    """A feed.db as a pre-006 build left it: no rank_why, no signal tables."""
+    path = tmp_path / "feed.db"
+    conn = sqlite3.connect(path)
+    conn.execute(_LEGACY_FEED_ITEMS)
+    if with_rank_why:
+        conn.execute("ALTER TABLE feed_items ADD COLUMN rank_why TEXT")
+    conn.execute(
+        """INSERT INTO feed_items (url, source_label, type, title, snippet, fetched_at)
+           VALUES ('https://x/1', 's', 'ai', ?, 'snip', ?)""",
+        (title, datetime.now(UTC).isoformat()),
+    )
+    conn.execute(f"PRAGMA user_version = {version}")
+    conn.commit()
+    conn.close()
+    return path
+
+
+def _version(store):
+    return int(store.conn.execute("PRAGMA user_version").fetchone()[0])
+
+
+def _tables(store):
+    rows = store.conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+    return {r[0] for r in rows}
+
+
+def _columns(store):
+    return {r[1] for r in store.conn.execute("PRAGMA table_info(feed_items)").fetchall()}
+
+
+def _fail_alter(monkeypatch):
+    def boom(self):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(FeedStore, "_add_rank_why_column", boom)
+
+
+class TestStoreMigration:
+    def test_a_v1_db_upgrades_without_rerunning_the_backfill(self, tmp_path):
+        store = FeedStore(_legacy_db(tmp_path, 1))
+        assert _version(store) == 2
+        assert "rank_why" in _columns(store)
+        assert {"feed_signals", "feed_saves"} <= _tables(store)
+        assert store.get_recent()[0]["title"] == "A &amp; B"
+        store.close()
+
+    def test_a_v0_db_runs_both_steps(self, tmp_path):
+        store = FeedStore(_legacy_db(tmp_path, 0))
+        assert store.get_recent()[0]["title"] == "A & B"
+        assert _version(store) == 2
+        store.close()
+
+    def test_a_fresh_db_is_current(self, tmp_path):
+        store = _store(tmp_path)
+        assert _version(store) == 2
+        assert "rank_why" in _columns(store)
+        store.close()
+
+    def test_a_column_added_by_another_process_counts_as_migrated(self, tmp_path):
+        store = FeedStore(_legacy_db(tmp_path, 1, with_rank_why=True))
+        assert _version(store) == 2
+        assert store._has_rank_why is True
+        store.close()
+
+    def test_the_migration_race_counts_as_migrated(self, tmp_path, monkeypatch):
+        """table_info says no column, then the ALTER finds the other process got there first."""
+        path = _legacy_db(tmp_path, 1, with_rank_why=True)
+        real = FeedStore._feed_item_columns
+        calls = {"n": 0}
+
+        def stale_first(self):
+            calls["n"] += 1
+            cols = real(self)
+            return cols - {"rank_why"} if calls["n"] == 1 else cols
+
+        monkeypatch.setattr(FeedStore, "_feed_item_columns", stale_first)
+        store = FeedStore(path)
+        assert _version(store) == 2
+        assert store._has_rank_why is True
+        store.close()
+
+    def test_an_unrelated_alter_error_is_not_mistaken_for_the_race(self, tmp_path, monkeypatch):
+        path = _legacy_db(tmp_path, 1)
+        monkeypatch.setattr(FeedStore, "_feed_item_columns", lambda self: {"id"})
+        monkeypatch.setattr(
+            FeedStore,
+            "_alter_add_rank_why",
+            lambda self: (_ for _ in ()).throw(sqlite3.OperationalError("disk I/O error")),
+        )
+        store = FeedStore(path)
+        assert _version(store) == 1
+        store.close()
+
+    @pytest.mark.parametrize(("start", "after"), [(1, 1), (0, 1)])
+    def test_a_failed_step_degrades_keeps_completed_steps_and_retries(
+        self, tmp_path, monkeypatch, caplog, start, after
+    ):
+        path = _legacy_db(tmp_path, start)
+        with monkeypatch.context() as m:
+            _fail_alter(m)
+            store = FeedStore(path)
+            with caplog.at_level("WARNING", logger="secondbrain.stores.feed"):
+                assert _version(store) == after
+            assert store._has_rank_why is False
+            assert store.conn.in_transaction is False
+            # The backfill ran exactly once, from v0, and is never repeated.
+            assert store.get_recent()[0]["title"] == ("A & B" if start == 0 else "A &amp; B")
+            store.close()
+        assert any("migration" in r.getMessage() for r in caplog.records)
+
+        reopened = FeedStore(path)
+        assert _version(reopened) == 2
+        assert reopened._has_rank_why is True
+        assert reopened.get_recent()[0]["title"] == ("A & B" if start == 0 else "A &amp; B")
+        reopened.close()
+
+    def test_the_signal_check_ties_channels_to_values(self, tmp_path):
+        store = _store(tmp_path)
+        insert = (
+            "INSERT INTO feed_signals (item_url, channel, value, source_label, created_at)"
+            " VALUES ('u', ?, ?, 's', 'now')"
+        )
+        for channel, value in [("thumb", "up"), ("click", "click"), ("save", "save")]:
+            store.conn.execute(insert, (channel, value))
+        for channel, value in [("thumb", "click"), ("click", "up"), ("save", "down"), ("x", "up")]:
+            with pytest.raises(sqlite3.IntegrityError):
+                store.conn.execute(insert.replace("'u'", "'v'"), (channel, value))
+        store.close()

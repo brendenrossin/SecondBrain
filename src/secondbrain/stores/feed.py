@@ -17,7 +17,7 @@ from secondbrain.feed.text import strip_html
 
 logger = logging.getLogger(__name__)
 
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 
 
 class FeedStore:
@@ -26,6 +26,9 @@ class FeedStore:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
         self._conn: sqlite3.Connection | None = None
+        # Whether feed_items has rank_why on this connection. False only in the
+        # degraded mode a failed v2 migration leaves behind (spec 006 Decision 6).
+        self._has_rank_why = False
 
     @property
     def conn(self) -> sqlite3.Connection:
@@ -39,6 +42,7 @@ class FeedStore:
             self._conn.execute("PRAGMA wal_autocheckpoint=1000")
             self._conn.execute("PRAGMA synchronous=NORMAL")
             self._init_schema()
+            self._has_rank_why = "rank_why" in self._feed_item_columns()
         return self._conn
 
     def _reconnect(self) -> None:
@@ -96,39 +100,92 @@ class FeedStore:
                 overview TEXT NOT NULL,
                 generated_at TEXT NOT NULL
             );
+
+            -- User intent (spec 006, ADR-014). Keyed by URL with no foreign key to
+            -- feed_items, so the 30-day item prune never touches these rows.
+            CREATE TABLE IF NOT EXISTS feed_signals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                item_url TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                value TEXT NOT NULL,
+                source_label TEXT NOT NULL,
+                keywords TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                UNIQUE (item_url, channel),
+                CHECK ((channel = 'thumb' AND value IN ('up', 'down'))
+                    OR (channel = 'click' AND value = 'click')
+                    OR (channel = 'save' AND value = 'save'))
+            );
+            CREATE TABLE IF NOT EXISTS feed_saves (
+                url TEXT PRIMARY KEY,
+                requested_at TEXT NOT NULL,
+                completed_at TEXT,
+                wiki_path TEXT,
+                error TEXT
+            );
         """)
         self.conn.commit()
         self._migrate()
 
     def _migrate(self) -> None:
-        """Run one-time data fixes, tracked in PRAGMA user_version.
+        """Run ordered one-time steps, each committing with its own PRAGMA user_version.
 
         v1 strips HTML from rows stored before `fetch` cleaned text at ingestion.
         A refresh only rewrites items still present in their source feed, so an
         article that has since aged out of its RSS window would otherwise keep
         raw markup on screen until the 30-day prune reached it.
 
+        v2 adds `feed_items.rank_why` (spec 006).
+
+        A failed step logs a warning and stops, leaving user_version at the last
+        completed step: the v1 backfill isn't idempotent, so it must never run
+        twice. The next open retries the remaining steps.
+
         Uses `self.conn` directly rather than the `_run` helpers on purpose: this
         runs inside `_init_schema`, and `_run`'s reconnect would re-enter the
         `conn` property and recurse until the stack blew.
         """
+        steps = ((1, self._backfill_plain_text), (2, self._add_rank_why_column))
         try:
             version = int(self.conn.execute("PRAGMA user_version").fetchone()[0])
-            if version >= _SCHEMA_VERSION:
-                return
-            self._backfill_plain_text()
-            # PRAGMA user_version is transactional, so it commits with the rows
-            # it describes — never a bumped version over unwritten data.
-            self.conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
-            self.conn.commit()
         except sqlite3.Error:
-            # Roll back, or the half-finished pass stays pending on this
-            # connection: it holds a write lock the other process blocks on, and
-            # the next unrelated commit() would persist it under version 0 —
-            # leaving the retry to strip already-stripped rows a second time.
-            with contextlib.suppress(Exception):
-                self.conn.rollback()
-            logger.warning("FeedStore: plain-text backfill failed", exc_info=True)
+            logger.warning("FeedStore: cannot read schema version", exc_info=True)
+            return
+        for target, step in steps:
+            if version >= target:
+                continue
+            try:
+                step()
+                # PRAGMA user_version is transactional, so it commits with the rows
+                # it describes — never a bumped version over unwritten data.
+                self.conn.execute(f"PRAGMA user_version = {target}")
+                self.conn.commit()
+            except sqlite3.Error:
+                # Roll back, or the half-finished step stays pending on this
+                # connection: it holds a write lock the other process blocks on, and
+                # the next unrelated commit() would persist it under the old version.
+                with contextlib.suppress(Exception):
+                    self.conn.rollback()
+                logger.warning("FeedStore: migration to v%d failed", target, exc_info=True)
+                return
+            version = target
+
+    def _feed_item_columns(self) -> set[str]:
+        return {str(r[1]) for r in self.conn.execute("PRAGMA table_info(feed_items)")}
+
+    def _alter_add_rank_why(self) -> None:
+        self.conn.execute("ALTER TABLE feed_items ADD COLUMN rank_why TEXT")
+
+    def _add_rank_why_column(self) -> None:
+        """v2: add rank_why unless it is there already (the API and the cron may race)."""
+        if "rank_why" in self._feed_item_columns():
+            return
+        try:
+            self._alter_add_rank_why()
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" in str(exc) and "rank_why" in self._feed_item_columns():
+                return
+            raise
 
     def _backfill_plain_text(self) -> None:
         """Rewrite any title/snippet still holding markup or HTML entities."""
