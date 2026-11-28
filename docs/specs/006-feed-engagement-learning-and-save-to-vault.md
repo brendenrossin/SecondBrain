@@ -803,8 +803,8 @@ Build base: eda45b3bf13957f1cb12e768122fef3bd5b850ae
 - [x] Live migration check: back up the live db (`cp data/feed.db data/feed.db.bak-006`), then open it with `uv run python -c "from pathlib import Path; from secondbrain.stores.feed import FeedStore; s=FeedStore(Path('data/feed.db')); s.get_recent(1); print(s.conn.execute('PRAGMA user_version').fetchone()[0])"`. It prints `2`.
 
 ### Rollout
-- [ ] R.1 Restart the API (launchd unload/kill/load per MEMORY.md); `curl -s http://localhost:8000/health` returns ok.
-- [ ] R.2 Rebuild and restart the UI (`npm run build`, then launchd unload/kill/load); `curl` on `:7860` returns 200.
+- [x] R.1 Restart the API (launchd unload/kill/load per MEMORY.md); `curl -s http://localhost:8000/health` returns ok.
+- [x] R.2 Rebuild and restart the UI (`npm run build`, then launchd unload/kill/load); `curl` on `:7860` returns 200.
 - [ ] R.3 Manual QA on the phone over Tailscale: vote on one item, then reload and check the vote is still lit; save one item, see Saved · `Wiki/…`, and check the page exists in the vault; a second tap shows Saved with no new job (`GET /wiki/ingest` not called again).
 - [ ] R.4 Put the day-28 check on the calendar (rollout date + 28 days) with the SQL from Risks.
 
