@@ -197,6 +197,15 @@ class TestSSRFGuard:
         with pytest.raises(BlockedURLError):
             check_public_url("http://127.0.0.1:8000/api/v1/health")
 
+    def test_unicode_host_resolved_as_the_idna_name_httpx_connects_to(self, net: FakeNet) -> None:
+        idna_host = httpx.URL("https://faß.test/").raw_host.decode("ascii")
+        assert idna_host.startswith("xn--")  # IDNA 2008; IDNA 2003 would give "fass.test"
+        net.dns[idna_host] = ["127.0.0.1"]
+        net.dns["fass.test"] = [_PUBLIC]
+        with pytest.raises(BlockedURLError):
+            fetch_content("https://faß.test/page")
+        assert net.requests == []
+
     def test_redirect_to_non_public_host_refused(self, net: FakeNet) -> None:
         net.dns["127.0.0.1"] = ["127.0.0.1"]
         net.routes["https://example.com/go"] = _redirect(302, "http://127.0.0.1:8000/api/v1/health")

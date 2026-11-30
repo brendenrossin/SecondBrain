@@ -71,10 +71,16 @@ def check_public_url(url: str) -> None:
         BlockedURLError: If any resolved address is not public.
         ValueError: If the URL is not http(s) or the host cannot be resolved.
     """
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+    # Parse with httpx, not urlparse: the guard must resolve exactly the ASCII (IDNA 2008)
+    # host httpx will connect to, or a Unicode hostname could be checked as one name and
+    # fetched as another.
+    try:
+        parsed = httpx.URL(url)
+    except httpx.InvalidURL as exc:
+        raise ValueError(f"Invalid URL: {url!r}") from exc
+    if parsed.scheme not in ("http", "https") or not parsed.raw_host:
         raise ValueError(f"Only HTTP/HTTPS URLs are supported: {url!r}")
-    host = parsed.hostname
+    host = parsed.raw_host.decode("ascii")
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
