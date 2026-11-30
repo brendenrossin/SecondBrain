@@ -102,7 +102,11 @@ class RadarClient:
         *,
         enabled: bool | None = None,
     ) -> RadarClient:
-        """The briefing preset: 1.5 s per phase, so a hung Radar can't stall the morning brief."""
+        """The briefing preset: 1.5 s per httpx phase.
+
+        That bounds a *hung* Radar to about 1.5 s per request (two requests per brief). A server
+        trickling bytes can take longer, because httpx's read timeout restarts on every chunk.
+        """
         return cls._preset(settings, BRIEF_TIMEOUT, transport, enabled)
 
     @classmethod

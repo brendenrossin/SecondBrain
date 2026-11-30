@@ -70,7 +70,7 @@ def test_filters_are_forwarded(client, use_radar):
         params={"maturity": "rising", "status": "trial", "kind": "harness", "q": "agent"},
     )
     params = dict([r for r in fake.requests if r.url.path == "/v1/tools"][0].url.params)
-    assert params | {"limit": "50"} == {
+    assert params == {
         "maturity": "rising",
         "status": "trial",
         "kind": "harness",
