@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import socket
+from collections.abc import Iterator
+from contextlib import contextmanager
 from unittest.mock import MagicMock
 
 import httpx
@@ -132,16 +134,31 @@ class FakeNet:
         self.dns = dns
         self.routes = routes
         self.requests: list[tuple[str, bool]] = []
+        # url -> (headers, wire bytes): served undecoded, e.g. a gzip body.
+        self.raw: dict[str, tuple[dict[str, str], bytes]] = {}
 
     def getaddrinfo(self, host: str, _port: int, *_args: object, **_kwargs: object) -> list[tuple]:
         if host not in self.dns:
             raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
         return [_addrinfo(a) for a in self.dns[host]]
 
-    def get(self, url: str, *, follow_redirects: bool = False, **_kwargs: object) -> httpx.Response:
+    @contextmanager
+    def stream(
+        self, method: str, url: str, *, follow_redirects: bool = False, **_kwargs: object
+    ) -> Iterator[httpx.Response]:
+        assert method == "GET"
         self.requests.append((url, follow_redirects))
+        if url in self.raw:
+            headers, wire = self.raw[url]
+            yield httpx.Response(
+                200,
+                headers=headers,
+                stream=httpx.ByteStream(wire),
+                request=httpx.Request("GET", url),
+            )
+            return
         template = self.routes[url]
-        return httpx.Response(
+        yield httpx.Response(
             template.status_code,
             headers=template.headers,
             content=template.content,
@@ -153,7 +170,7 @@ class FakeNet:
 def net(monkeypatch: pytest.MonkeyPatch) -> FakeNet:
     fake = FakeNet({"example.com": [_PUBLIC]}, {})
     monkeypatch.setattr(fetcher.socket, "getaddrinfo", fake.getaddrinfo)
-    monkeypatch.setattr(fetcher.httpx, "get", fake.get)
+    monkeypatch.setattr(fetcher.httpx, "stream", fake.stream)
     return fake
 
 
@@ -182,6 +199,9 @@ class TestSSRFGuard:
             "64:ff9b::7f00:1",
             "::7f00:1",
             "2002:7f00:1::1",
+            "64:ff9b:1::a00:5",
+            "2001::1",
+            "fec0::1",
         ],
     )
     def test_non_public_host_refused_before_any_request(self, net: FakeNet, address: str) -> None:
@@ -319,3 +339,57 @@ def test_an_empty_page_gets_a_readable_error(net: FakeNet) -> None:
     net.routes["https://example.com/wall"] = httpx.Response(202, content=b"")
     with pytest.raises(ValueError, match=r"empty page \(HTTP 202\); it probably blocks"):
         fetch_content("https://example.com/wall")
+
+
+class TestFetchLimits:
+    """Code review fixes (spec 009): size cap, whole-fetch deadline, yt-dlp extractor pin."""
+
+    def test_a_declared_oversize_body_is_refused_before_reading(self, net: FakeNet) -> None:
+        net.routes["https://example.com/big"] = httpx.Response(
+            200, headers={"content-length": str(fetcher.MAX_HTML_BYTES + 1)}, content=b"x"
+        )
+        with pytest.raises(ValueError, match="Response too large"):
+            fetch_content("https://example.com/big")
+
+    def test_an_undeclared_oversize_body_is_cut_off(
+        self, net: FakeNet, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(fetcher, "MAX_HTML_BYTES", 10)
+        net.raw["https://example.com/big"] = ({}, b"y" * 11)  # no Content-Length
+        with pytest.raises(ValueError, match="over 10 bytes"):
+            fetch_content("https://example.com/big")
+
+    def test_the_pdf_cap_applies_while_streaming(
+        self, net: FakeNet, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(fetcher, "MAX_PDF_BYTES", 10)
+        net.routes["https://example.com/a.pdf"] = httpx.Response(200, content=b"%PDF" * 5)
+        with pytest.raises(ValueError, match="Response too large"):
+            fetch_content("https://example.com/a.pdf")
+
+    def test_a_fetch_past_the_deadline_is_abandoned(
+        self, net: FakeNet, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        clock = iter([0.0, fetcher.FETCH_DEADLINE + 1])
+        monkeypatch.setattr(fetcher.time, "monotonic", lambda: next(clock))
+        net.routes["https://example.com/slow"] = httpx.Response(200, content=_HTML)
+        with pytest.raises(ValueError, match="longer than"):
+            fetch_content("https://example.com/slow")
+
+    def test_a_gzip_body_is_decoded_once(self, net: FakeNet) -> None:
+        import gzip
+
+        net.raw["https://example.com/gz"] = ({"content-encoding": "gzip"}, gzip.compress(_HTML))
+        assert "Hello world." in fetch_content("https://example.com/gz").raw_text
+
+    def test_yt_dlp_may_only_use_its_youtube_extractor(
+        self, net: FakeNet, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import yt_dlp  # type: ignore[import-untyped]
+
+        fake_ydl = MagicMock()
+        fake_ydl.return_value.__enter__.return_value.extract_info.return_value = {"title": "V"}
+        monkeypatch.setattr(yt_dlp, "YoutubeDL", fake_ydl)
+        fetch_content("https://youtu.be/abc")
+        assert fake_ydl.call_args.args[0]["allowed_extractors"] == ["youtube"]
+        assert net.requests == []

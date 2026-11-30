@@ -7,6 +7,7 @@ import logging
 import re
 import socket
 import tempfile
+import time
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -16,11 +17,13 @@ import httpx
 
 MAX_HTML_BYTES = 5 * 1024 * 1024  # 5 MB
 MAX_PDF_BYTES = 10 * 1024 * 1024  # 10 MB
-FETCH_TIMEOUT = 30.0
+MAX_SUBTITLE_BYTES = 5 * 1024 * 1024  # 5 MB
+FETCH_TIMEOUT = 30.0  # per connect/read operation
+FETCH_DEADLINE = 90.0  # whole fetch, all redirect hops included
 YOUTUBE_TIMEOUT = 60.0
+MAX_REDIRECTS = 5
 
 logger = logging.getLogger(__name__)
-MAX_REDIRECTS = 5
 
 _USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -58,6 +61,8 @@ class BlockedURLError(ValueError):
 
 _NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
 _IPV4_COMPATIBLE = ipaddress.IPv6Network("::/96")
+# Deprecated site-local IPv6; `ipaddress` still calls it global, but it is a LAN range.
+_SITE_LOCAL = ipaddress.IPv6Network("fec0::/10")
 
 
 def _embedded_ipv4(ip: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
@@ -77,6 +82,8 @@ def _is_public(address: str) -> bool:
     if not ip.is_global:
         return False
     if isinstance(ip, ipaddress.IPv6Address):
+        if ip in _SITE_LOCAL:
+            return False
         embedded = _embedded_ipv4(ip)
         if embedded is not None:
             return embedded.is_global
@@ -117,24 +124,60 @@ def check_public_url(url: str) -> None:
             raise BlockedURLError(f"blocked: non-public address {address} for host {host!r}")
 
 
-def _safe_get(url: str, *, timeout: float) -> httpx.Response:
-    """GET with redirects followed by hand, checking every hop with check_public_url."""
+def _safe_get(url: str, *, timeout: float, max_bytes: int) -> httpx.Response:
+    """GET with redirects followed by hand, checking every hop with check_public_url.
+
+    The body is streamed and refused past `max_bytes` (a declared Content-Length is
+    refused before reading), redirect bodies are never read, and the whole fetch has
+    a FETCH_DEADLINE so a server that drips bytes can't hold the thread.
+
+    Raises:
+        BlockedURLError / ValueError: as check_public_url, plus too large, too slow,
+            too many redirects or an invalid redirect Location.
+        httpx.HTTPError: On network errors.
+    """
+    deadline = time.monotonic() + FETCH_DEADLINE
     current = url
     for _ in range(MAX_REDIRECTS + 1):
         check_public_url(current)
-        response = httpx.get(
+        with httpx.stream(
+            "GET",
             current,
             follow_redirects=False,
             timeout=timeout,
             headers={"User-Agent": _USER_AGENT},
-        )
-        if not response.is_redirect:
-            return response
-        try:
-            current = str(response.url.join(response.headers["location"]))
-        except httpx.InvalidURL as exc:
-            raise ValueError(f"invalid redirect location from {current!r}") from exc
+        ) as response:
+            if response.is_redirect:
+                try:
+                    current = str(response.url.join(response.headers["location"]))
+                except httpx.InvalidURL as exc:
+                    raise ValueError(f"invalid redirect location from {current!r}") from exc
+                continue
+            return _read_capped(response, max_bytes, deadline)
     raise ValueError(f"too many redirects (more than {MAX_REDIRECTS}) fetching {url!r}")
+
+
+def _read_capped(response: httpx.Response, max_bytes: int, deadline: float) -> httpx.Response:
+    """Read a streamed body into a plain Response, within the size cap and deadline."""
+    declared = response.headers.get("content-length")
+    if declared is not None and declared.isdigit() and int(declared) > max_bytes:
+        raise ValueError(f"Response too large: {declared} bytes (max {max_bytes})")
+    body = bytearray()
+    for chunk in response.iter_bytes():
+        body.extend(chunk)
+        if len(body) > max_bytes:
+            raise ValueError(f"Response too large: over {max_bytes} bytes")
+        if time.monotonic() > deadline:
+            raise ValueError(f"Fetch took longer than {FETCH_DEADLINE:.0f}s")
+    # iter_bytes already decoded any Content-Encoding, so drop the wire-level headers.
+    headers = [
+        (k, v)
+        for k, v in response.headers.multi_items()
+        if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")
+    ]
+    return httpx.Response(
+        response.status_code, headers=headers, content=bytes(body), request=response.request
+    )
 
 
 def detect_content_type(url: str) -> ContentType:
@@ -185,13 +228,8 @@ def fetch_web_article(url: str) -> FetchedContent:
     from markdownify import markdownify
     from readability import Document
 
-    response = _safe_get(url, timeout=FETCH_TIMEOUT)
+    response = _safe_get(url, timeout=FETCH_TIMEOUT, max_bytes=MAX_HTML_BYTES)
     response.raise_for_status()
-
-    if len(response.content) > MAX_HTML_BYTES:
-        raise ValueError(
-            f"Response too large: {len(response.content)} bytes (max {MAX_HTML_BYTES})"
-        )
 
     if not response.content.strip():
         # Bot walls (ESPN answers 202 with no body) would otherwise surface as lxml's
@@ -281,6 +319,9 @@ def fetch_youtube_transcript(url: str) -> FetchedContent:
         "writeautomaticsub": True,
         "subtitleslangs": ["en"],
         "socket_timeout": YOUTUBE_TIMEOUT,
+        # yt-dlp fetches outside the SSRF guard, so it may only run its YouTube
+        # extractor: never the generic one, which would follow any URL (spec 009).
+        "allowed_extractors": ["youtube"],
     }
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -310,7 +351,9 @@ def fetch_youtube_transcript(url: str) -> FetchedContent:
 
     if subtitle_url:
         try:
-            vtt_response = _safe_get(subtitle_url, timeout=FETCH_TIMEOUT)
+            vtt_response = _safe_get(
+                subtitle_url, timeout=FETCH_TIMEOUT, max_bytes=MAX_SUBTITLE_BYTES
+            )
             vtt_response.raise_for_status()
             raw_text = _parse_vtt(vtt_response.text)
         except (httpx.HTTPError, ValueError) as exc:
@@ -342,11 +385,8 @@ def fetch_pdf(url: str) -> FetchedContent:
     """
     import pymupdf4llm  # type: ignore[import-untyped]
 
-    response = _safe_get(url, timeout=FETCH_TIMEOUT)
+    response = _safe_get(url, timeout=FETCH_TIMEOUT, max_bytes=MAX_PDF_BYTES)
     response.raise_for_status()
-
-    if len(response.content) > MAX_PDF_BYTES:
-        raise ValueError(f"PDF too large: {len(response.content)} bytes (max {MAX_PDF_BYTES})")
 
     with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
         tmp.write(response.content)
