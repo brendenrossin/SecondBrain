@@ -145,3 +145,6 @@ As of 2026-11-29:
 - **trace-eval** (`~/code/trace-eval/tests/integration/test_secondbrain_validation.py`, 9 tests) reads
   `data/traces/*.jsonl` directly, so the trace JSONL format is an external contract. The tests skip,
   rather than fail, if the directory is missing.
+
+## Checks
+- Reset mutable module state with a fresh value per test (a fixture or monkeypatch), never a module-level `patch(target, {...})` shared across tests. — prose: a test-writing judgement no linter catches; the `vault` fixture in tests/test_radar_line.py shows the pattern
