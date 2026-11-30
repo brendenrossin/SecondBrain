@@ -23,8 +23,9 @@ suggestion-only, and the vault is the single source of truth.
   plain `uv run pytest` resolves to Anaconda's pytest.
 - Frontend: Next.js 15 in `frontend/`, served as a production build (`npm run start`). Gradio
   (`secondbrain.ui`) is deprecated.
-- `test_cmd` = the full suite: 1162 tests in about 50–70s (2026-11-22, after spec 004). It's
-  still fine for the synchronous Implemented gate.
+- `test_cmd` = the full suite: 1335 tests in about 55s (2026-11-29, after specs 006/009). It's
+  still fine for the synchronous Implemented gate. Frontend tests: `cd frontend && npx vitest run`
+  (vitest 5 + jsdom + RTL, added by spec 006).
   `make check` = ruff + mypy + pytest.
 - Recall dataset checks (spec 004, ADR-006): pytest checks `recall_queries.yaml` structurally, and
   live-vault drift only raises a `RecallDatasetDriftWarning`. The recall eval is the hard gate. Don't
@@ -70,6 +71,18 @@ host/port, which must match the plist. Recall is retrieval-only, over `Witt/` no
 Witt path layout (`vault/witt.py`). Quality is checked by `uv run python -m secondbrain.eval.recall_eval`
 against the live API.
 
+**API guards (ADR-016, 2026-11-29):** `TrustedHostMiddleware` allows only `settings.trusted_hosts`
+(`127.0.0.1`, `localhost`); the Next proxy rewrites Host to 127.0.0.1:8000. Tests add `testserver`
+via `SECONDBRAIN_TRUSTED_HOSTS` in `tests/conftest.py`, so a client on `http://test` gets 400. Feed
+write routes use `reject_cross_site` (`api/feed.py`): `Sec-Fetch-Site`, else `Origin` ∈
+`settings.ui_origins`. Reuse it for any new state-changing route.
+
+**KLIB-1 fetcher (`ingestion/fetcher.py`, spec 009):** every fetch and redirect hop goes through
+`check_public_url` (all resolved addresses must be public). Bodies are streamed with caps (5 MB
+pages/subtitles, 10 MB PDFs) and a 90 s deadline, and only one gzip/deflate encoding layer is
+accepted. yt-dlp is pinned to its YouTube extractor. ESPN answers with an empty 202, so ESPN saves
+fail with a readable error.
+
 **Ingestion:**
 1. `VaultConnector` globs `**/*.md` under `SECONDBRAIN_VAULT_PATH` (`~/Obsidian-Vault/main-vault`) and
    applies `DEFAULT_EXCLUDES` (`.obsidian`, `.trash`, `Inbox/*`, templates, the aggregated task files…).
@@ -87,17 +100,25 @@ reindexes incrementally (mtime + sha1 via `index_tracker`) and takes **no** lock
 second process.
 
 ## Current state
-- Phases 0–4 are delivered: ENGAGE-1 (PR #12), FEED-1 (PR #13), the Langfuse skip fix (PR #14), and
-  the Gemma 4 fix with the Witt adoption (PR #15).
-- **Specs 001–004 are Implemented.** Spec 001 (recall MCP) is PRs #16–#18. Spec 002 is Langfuse at
-  login. Spec 003 (repo UI plist = installed Next.js) and spec 004 (recall hardening) are PR #21 plus
-  the rollout PR #22, both 2026-11-22.
+As of 2026-11-29:
+- Phases 0–4 are delivered (ENGAGE-1 #12, FEED-1 #13, PRs #14–#15). Specs 001–004 are PRs #16–#22.
+- **Specs 001–004 and 006–009 are Implemented.** Spec 005 (dev-tooling scout) was Abandoned in
+  favour of Radar (`~/code/radar`, ADR-011).
+- **FEED-2 slice 1 is delivered** (spec 006 + spec 009, PR #28, `70661d3`): 👍/👎 and first-click
+  signals in `feed.db` with keyword snapshots, one-tap save to vault through KLIB-1, a "why ranked"
+  breakdown, no ranking change. **Slice 2** (the learning rule) is drafted only if the **day-28
+  check on 2026-12-26** shows ≥ 15 `up` + `down` rows: `sqlite3 data/feed.db "SELECT value,
+  COUNT(*) FROM feed_signals GROUP BY value"`. Brent's own test vote on an ESPN item counts unless
+  he cleared it.
+- **FEED-6 (Radar page + brief line) is spec 010, in build in another session**, in the worktree
+  `~/code/second-brain-feed6` on `feat/feed-6-radar`. It must rebase onto main after PR #28 (which
+  touches `config.py`, `main.py` and `tests/conftest.py`).
 - Recall eval baseline (2026-11-23): PASS, recall@1 0.91, MRR 0.94, warm p95 about 143 ms, over 44 Witt
-  notes / 1108 chunks with the MRR gate on. It was 1.00/1.00 over 18 notes. The drop is corpus growth:
-  the ADR-002 query now ranks 3rd.
-- Spec 005 (dev-tooling scout) was Abandoned in favour of Radar (`~/code/radar`, ADR-011).
-- **Next:** see the deferred lists in spec 004's Risks section and in
-  `docs/optimizations/001-recall-backlog.md`, plus the ENGAGE and FEED epics in `docs/ROADMAP.md`.
+  notes / 1108 chunks with the MRR gate on.
+- Anthropic: specs 007/008 cut context-blurb spend. Brent raised the workspace limit to $15 on
+  2026-11-29. Confirm the `context_generation` cost after the next daily sync.
+- **Next:** merge PR #29 (DELIVERED move plus this file). See the deferred lists in specs 004, 006
+  and 009 and in `docs/optimizations/` (`001-recall-backlog.md`, `feed-2-backlog.md`).
 
 ## Domain notes
 **Known issues (2026-11-21):**
