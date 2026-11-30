@@ -193,6 +193,14 @@ def fetch_web_article(url: str) -> FetchedContent:
             f"Response too large: {len(response.content)} bytes (max {MAX_HTML_BYTES})"
         )
 
+    if not response.content.strip():
+        # Bot walls (ESPN answers 202 with no body) would otherwise surface as lxml's
+        # opaque "Document is empty".
+        raise ValueError(
+            f"The site returned an empty page (HTTP {response.status_code}); "
+            "it probably blocks automated fetching"
+        )
+
     html = response.text
     doc = Document(html)
     title = doc.title()

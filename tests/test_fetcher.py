@@ -313,3 +313,9 @@ class TestSSRFGuardReviewFixes:
             "Subtitle fetch skipped" in r.getMessage() and "blocked" in r.getMessage()
             for r in caplog.records
         )
+
+
+def test_an_empty_page_gets_a_readable_error(net: FakeNet) -> None:
+    net.routes["https://example.com/wall"] = httpx.Response(202, content=b"")
+    with pytest.raises(ValueError, match=r"empty page \(HTTP 202\); it probably blocks"):
+        fetch_content("https://example.com/wall")

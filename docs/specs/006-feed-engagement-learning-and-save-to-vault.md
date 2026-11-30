@@ -4,7 +4,7 @@ title: Feed engagement learning and save to vault
 project: second-brain
 tier: standard
 status: Approved
-version: 0.3.1
+version: 0.3.2
 created: '2026-11-22'
 updated: '2026-11-22'
 tags: []
@@ -40,6 +40,16 @@ ROADMAP ticket **FEED-2, slice 1 of 2**. Follow-on to FEED-1 (`docs/features/fee
 
 **v0.3.0** folds in the review round 2 findings. Brent chose controls on summarized items only, and
 going straight to spec-approve with no round 3.
+
+**Post-build (tri-review, 2026-11-29)**, beyond the plan:
+- Vote, click and save refuse browser requests marked `Sec-Fetch-Site: cross-site` or `same-site`
+  (403), because save takes no body and could otherwise be triggered from any page (CSRF).
+- A pending save with no job to poll (409 "in progress", a row loaded mid-save, or a job that
+  can't be polled) follows `GET /feed` until it settles. Polls stop after 15 minutes (the stale
+  window) or 3 failed feed polls, with a readable message.
+- Overlapping vote taps: only the latest request settles the toggle, and a failure reverts to
+  the last vote the server confirmed.
+- The fetcher (spec 009) gives a readable error for an empty page; ESPN answers 202 with no body.
 
 ## Intent
 I read the FEED-1 daily feed, but it has no way to hear back from me. Clicks don't help: I read the
@@ -805,8 +815,15 @@ Build base: eda45b3bf13957f1cb12e768122fef3bd5b850ae
 ### Rollout
 - [x] R.1 Restart the API (launchd unload/kill/load per MEMORY.md); `curl -s http://localhost:8000/health` returns ok.
 - [x] R.2 Rebuild and restart the UI (`npm run build`, then launchd unload/kill/load); `curl` on `:7860` returns 200.
-- [ ] R.3 Manual QA on the phone over Tailscale: vote on one item, then reload and check the vote is still lit; save one item, see Saved · `Wiki/…`, and check the page exists in the vault; a second tap shows Saved with no new job (`GET /wiki/ingest` not called again).
-- [ ] R.4 Put the day-28 check on the calendar (rollout date + 28 days) with the SQL from Risks.
+- [x] R.3 Manual QA on the phone over Tailscale: vote on one item, then reload and check the vote is still lit; save one item, see Saved · `Wiki/…`, and check the page exists in the vault; a second tap shows Saved with no new job (`GET /wiki/ingest` not called again).
+  - 2026-11-29: run on the Mac through the :7860 proxy. The vote persisted with its keyword
+    snapshot. Saving item 14154 (simonwillison.net) gave Saved · `Wiki/release-datasette-charts-04a0.md`
+    and the page is in the vault. A second tap got 409 "already saved to …" with no job. An ESPN save
+    failed (202 with an empty body) and offered Retry. Brent saw the lit vote and the failed row on
+    the phone. Cost about $0.013.
+- [x] R.4 Put the day-28 check on the calendar (rollout date + 28 days) with the SQL from Risks.
+  - Brent captured it in SecondBrain as a task (`Inbox/capture_2026-11-30_002412.md`) instead of a
+    calendar event. Due 2026-12-26.
 
 ### Key decisions
 | Decision | Rationale |
