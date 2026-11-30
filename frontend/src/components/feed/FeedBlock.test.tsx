@@ -233,6 +233,25 @@ describe("Feed row controls", () => {
     expect(down.getAttribute("aria-pressed")).toBe("false");
   });
 
+  it("a late reply to an older vote doesn't become the confirmed vote", async () => {
+    let resolveFirst: (v: { vote: "up" }) => void = () => {};
+    voteFeedItem
+      .mockImplementationOnce(() => new Promise((res) => (resolveFirst = res)))
+      .mockImplementationOnce(() => Promise.resolve({ vote: "down" }))
+      .mockImplementationOnce(() => Promise.reject(new Error("500")));
+    renderLink(feedItem());
+    const up = screen.getByRole("button", { name: "Upvote" });
+    const down = screen.getByRole("button", { name: "Downvote" });
+    fireEvent.click(up); // request 1, answered late
+    fireEvent.click(down); // request 2 confirms "down"
+    await waitFor(() => expect(down.getAttribute("aria-pressed")).toBe("true"));
+    await act(async () => resolveFirst({ vote: "up" }));
+    fireEvent.click(up); // request 3 fails: revert to "down", not the stale "up"
+    await waitFor(() => expect(voteFeedItem).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(down.getAttribute("aria-pressed")).toBe("true"));
+    expect(up.getAttribute("aria-pressed")).toBe("false");
+  });
+
   function feedWith(row: Partial<FeedItem>) {
     return { generated: true, sections: [], items: [feedItem(row)] };
   }

@@ -689,3 +689,68 @@ class TestReviewFixes:
         assert _save(client, item_id).status_code == 200
         _finish(start_job, 0, status=JobStatus.FAILED, error="")
         assert _saves(data)[0]["error"] == "save failed (no error message)"
+
+
+class TestCodeReviewFixes:
+    """witt-verify code review fixes (specs 006/009)."""
+
+    @pytest.mark.parametrize("origin", ["https://evil.example", "null", "http://100.64.1.2:7860"])
+    def test_a_foreign_origin_without_sec_fetch_site_is_refused(
+        self, client, saveable, start_job, origin
+    ):
+        _, item_id = saveable
+        resp = client.post(f"/api/v1/feed/{item_id}/save", headers={"Origin": origin})
+        assert resp.status_code == 403
+        start_job.assert_not_called()
+
+    @pytest.mark.parametrize("origin", ["http://localhost:7860", "http://127.0.0.1:7860"])
+    def test_a_loopback_origin_without_sec_fetch_site_passes(
+        self, client, saveable, start_job, origin
+    ):
+        _, item_id = saveable
+        resp = client.post(f"/api/v1/feed/{item_id}/save", headers={"Origin": origin})
+        assert resp.status_code == 200
+        start_job.assert_called_once()
+
+    def test_a_foreign_host_header_is_refused(self, client):
+        resp = client.get("/health", headers={"Host": "rebound.attacker.example"})
+        assert resp.status_code == 400
+
+    @pytest.mark.parametrize("host", ["127.0.0.1:8000", "localhost:8000"])
+    def test_loopback_host_headers_pass(self, client, host):
+        assert client.get("/health", headers={"Host": host}).status_code == 200
+
+    def test_the_save_callback_rides_out_a_locked_db(
+        self, client, saveable, start_job, monkeypatch
+    ):
+        data, item_id = saveable
+        assert _save(client, item_id).status_code == 200
+        real = FeedStore.complete_save
+        failures = iter([True, True, False])
+
+        def flaky(self, *args, **kwargs):
+            if next(failures):
+                raise sqlite3.OperationalError("database is locked")
+            return real(self, *args, **kwargs)
+
+        sleeps: list[float] = []
+        monkeypatch.setattr(FeedStore, "complete_save", flaky)
+        monkeypatch.setattr(feed_api.time, "sleep", sleeps.append)
+        result = str(get_settings().vault_path / "Wiki" / "x.md")
+        _finish(start_job, 0, status=JobStatus.COMPLETE, result_path=result)
+        assert _saves(data)[0]["wiki_path"] == "Wiki/x.md"
+        assert sleeps == [1.0, 2.0]
+
+    def test_the_save_callback_gives_up_after_its_attempts(
+        self, client, saveable, start_job, monkeypatch
+    ):
+        _, item_id = saveable
+        assert _save(client, item_id).status_code == 200
+
+        def locked(*_a, **_k):
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(FeedStore, "complete_save", locked)
+        monkeypatch.setattr(feed_api.time, "sleep", lambda _s: None)
+        with pytest.raises(sqlite3.OperationalError):
+            _finish(start_job, 0, status=JobStatus.COMPLETE, result_path="/x/Wiki/x.md")

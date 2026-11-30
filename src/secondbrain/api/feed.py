@@ -8,10 +8,12 @@ triggers a fetch or an LLM call. Vote, click and save never read the vault confi
 import asyncio
 import logging
 import sqlite3
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import ValidationError
@@ -35,22 +37,33 @@ from secondbrain.stores.feed import FeedStore
 logger = logging.getLogger(__name__)
 
 
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
 def reject_cross_site(request: Request) -> None:
     """Refuse a browser request another site started (CSRF).
 
     Save and click take no body, so a cross-site page could POST them without a CORS
     preflight and start paid ingestions. Browsers mark such requests with
-    `Sec-Fetch-Site`; the app's own calls (via the Next proxy) are same-origin, and
-    non-browser clients don't send the header.
+    `Sec-Fetch-Site`; the app's own calls (via the Next proxy) are same-origin.
+    Without that header (an older browser, or a plain-HTTP origin, which browsers
+    don't send it to) an `Origin` must be loopback. Non-browser clients send neither.
     """
     site = request.headers.get("sec-fetch-site")
-    if site is not None and site not in ("same-origin", "none"):
+    if site is not None:
+        if site not in ("same-origin", "none"):
+            raise HTTPException(status_code=403, detail="cross-site request refused")
+        return
+    origin = request.headers.get("origin")
+    if origin is not None and urlsplit(origin).hostname not in _LOOPBACK_HOSTS:
         raise HTTPException(status_code=403, detail="cross-site request refused")
 
 
 router = APIRouter(prefix="/api/v1", tags=["feed"])
 
 _NOT_FOUND = "Feed item not found"
+_CALLBACK_ATTEMPTS = 4
+_CALLBACK_BACKOFF_S = 1.0  # 1s, 2s, 4s between attempts, on top of busy_timeout
 
 
 def _store(settings: Settings) -> FeedStore:
@@ -241,7 +254,17 @@ def _save_callback(settings: Settings, url: str, token: str) -> Callable[[Ingest
             else:
                 store.fail_save(url, token, job.error or "save failed (no error message)")
 
-        _with_store(settings, write)
+        # A lost write leaves the claim pending although the page exists, and a Retry
+        # after the stale window would re-run (and re-pay for) the pipeline. Ride out a
+        # write lock held by the daily sync before giving up.
+        for attempt in range(_CALLBACK_ATTEMPTS):
+            try:
+                _with_store(settings, write)
+                return
+            except sqlite3.OperationalError:
+                if attempt == _CALLBACK_ATTEMPTS - 1:
+                    raise
+                time.sleep(_CALLBACK_BACKOFF_S * 2**attempt)
 
     return on_complete
 

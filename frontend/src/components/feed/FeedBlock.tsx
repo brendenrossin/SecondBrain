@@ -92,6 +92,7 @@ function VoteButtons({ item }: { item: FeedItem }): React.JSX.Element {
   // reverts to the last vote the server confirmed, not to a stale optimistic one.
   const latest = useRef(0);
   const confirmed = useRef<FeedVote | null>(item.vote ?? null);
+  const confirmedBy = useRef(0); // the request whose response set `confirmed`
 
   const tap = (pressed: FeedVote) => {
     const next = vote === pressed ? "none" : pressed;
@@ -99,7 +100,10 @@ function VoteButtons({ item }: { item: FeedItem }): React.JSX.Element {
     setVote(next === "none" ? null : next);
     voteFeedItem(item.id, next)
       .then((res) => {
-        confirmed.current = res.vote;
+        if (request > confirmedBy.current) {
+          confirmed.current = res.vote;
+          confirmedBy.current = request;
+        }
         if (request === latest.current) setVote(res.vote);
       })
       .catch(() => {
