@@ -193,7 +193,7 @@ Code review of `6cb4c19..c53b083`, 2026-11-29:
 ## Files
 | File | Action | Note |
 |---|---|---|
-| `frontend/src/components/radar/RadarWeek.tsx` | Update | chip strip, 8 then "+N more" |
+| `frontend/src/components/radar/RadarWeek.tsx` | Update | one line of at most 10 names, then "+N more" |
 | `frontend/src/components/radar/RadarPanel.tsx` | New | the decision panel and its desktop/phone frame |
 | `frontend/src/components/radar/RadarTools.tsx` | Update | rows (hide empties, subtitle, stars delta), labelled and collapsible filters, card dates and empty-event skip |
 | `frontend/src/lib/radar.ts` | Update | `toolSubtitle`, `formatStars`, `formatDate`, `formatShortDate` helpers |

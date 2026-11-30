@@ -111,6 +111,17 @@ Code review of `6cb4c19..c53b083`, 2026-11-29:
   note UI exists.
 - The `RadarSort` type includes "signal", but the dropdown stores `undefined` for it (the backend
   default). That's harmless.
+- (Re-review.) After 3 all-duplicate batches, Next quietly does nothing. The next click continues.
+- (Re-review.) Coming back to a tool before its save lands can show the stale call in the new
+  panel until it's reopened. The list row is correct.
+- (Re-review.) `nextPage` has no tests for the 3-batch cap, a mid-loop failure, or a filter change
+  mid-loop.
+- (Re-review.) Telling "unknown tool" from "incompatible" relies on Radar's 404 error text starting
+  with "no tool". A structured error code would be sturdier.
+- (Re-review.) The `key={slug}` and slug-check guards in the panel overlap. Kept as belt and
+  braces.
+- **L5 [security] waived by Brent (2026-11-29):** "Waive — same as ADR-016". The call route, like
+  the feed write routes, lets non-browser local clients through `reject_cross_site`.
 
 ## Files
 | File | Action | Note |
