@@ -4,7 +4,7 @@ title: Radar page and brief line (FEED-6)
 project: second-brain
 tier: standard
 status: Approved
-version: 0.3.0
+version: 0.3.1
 created: '2026-11-29'
 updated: '2026-11-29'
 tags: []
@@ -146,6 +146,9 @@ flowchart LR
      Two factory presets:
      - `RadarClient.for_page(settings, transport=None)`: `httpx.Timeout(3.0, connect=1.0)`;
      - `RadarClient.for_brief(settings, transport=None)`: `httpx.Timeout(1.5)`.
+
+     Both factories also take a keyword-only `enabled: bool | None = None`. It overrides
+     `settings.radar_enabled`; the conftest and the test fakes use it.
 
      These are httpx per-phase timeouts. Against a *hung* Radar, a cold briefing waits about 1.5 s
      per request, and it makes at most two requests. A slow-trickle server could take longer.
@@ -351,6 +354,10 @@ flowchart LR
      5. tool rows, with "Load more" only while `next_cursor` is non-null. Load more sends the
         active filters plus `cursor` and appends. If Load more gets a 422, the page keeps the
         existing rows, hides Load more, and shows the response's `detail` with a "Reload" button.
+        A follow-up page whose `state` isn't `ok` is handled the same way, showing its `detail`.
+        Load more is disabled while a page is in flight. A response for filters that are no
+        longer selected is dropped (a generation counter), whether it's a first page or a Load
+        more.
    - **Rows** show the name, a kind chip (or "—"), a maturity chip ("unknown" for both null and
      `"unknown"`), a my-call chip (or "—"), stars with the 7-day delta, and last seen.
    - **Clicking a row** toggles a detail card from `/api/v1/radar/tools/{slug}`. It shows:
@@ -1105,6 +1112,23 @@ adds it, and this branch doesn't couple to that. The input spaces are small and 
 - **Latency.** Against a hung Radar, a cold briefing waits about 3 s, once per 60-second cache
   window. A slow-trickle server could take longer, because httpx timeouts are per phase. That's
   acceptable for one user on loopback.
+
+### Deferred from code review
+Code review, 2026-11-29: Low findings, not fixed in this spec.
+- The brief line treats a run whose maturity stage *failed* as complete, so it may miss
+  jumps and fades. A `last_status == "ok"` check needs a spec decision.
+- A fetch `last_run_at` in the future (clock skew) passes the 26-hour freshness check.
+- `check_contract` treats a schema property with no `type` as compatible. It would report an
+  enum moved behind a `$ref` with a misleading reason.
+- "Last 7 days" renders `name → level` for buzz, revived and faded too. For buzz, a null
+  `to_level` would read "→ unknown".
+- `GET /api/v1/radar?q=` forwards an empty `q` to Radar. The UI never sends one.
+- `json.loads` auto-detects UTF-16/32 bodies, so rule 8 is "valid JSON", not strictly UTF-8.
+- `get_radar_client` builds and closes an `httpx.Client` even when Radar is disabled. The cost
+  is negligible.
+- Filters stay clickable under a non-ok notice, and each click refetches.
+- `radar_page` passes `tools.state` without the `cast` used elsewhere. It's safe, because
+  `bad_cursor` is handled first.
 
 ## Files
 | File | Action | Note |
