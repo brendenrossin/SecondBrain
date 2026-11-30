@@ -3,7 +3,7 @@ id: '012'
 title: Radar call buttons and hot-first sort
 project: second-brain
 tier: quick
-status: Approved
+status: Implemented
 version: 0.1.0
 created: '2026-11-29'
 updated: '2026-11-29'
@@ -13,6 +13,9 @@ history:
   date: '2026-11-29'
   note: created
 - status: Approved
+  date: '2026-11-29'
+  note: gate passed
+- status: Implemented
   date: '2026-11-29'
   note: gate passed
 ---

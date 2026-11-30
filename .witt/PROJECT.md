@@ -110,17 +110,15 @@ As of 2026-11-29:
   check on 2026-12-26** shows ≥ 15 `up` + `down` rows: `sqlite3 data/feed.db "SELECT value,
   COUNT(*) FROM feed_signals GROUP BY value"`. Brent's own test vote on an ESPN item counts unless
   he cleared it.
-- **FEED-6 is spec 010 (Implemented), PR #30** from `feat/feed-6-radar`. It has not merged yet.
-  - What it is: a read-only proxy over Radar's local `/v1` API (`secondbrain/radar/`,
-    `api/radar.py`), a `/radar` page, and a brief line for Radar's latest *complete* run. The digest
-    gets a segment but never a count, so Radar never pushes (ADR-015).
-  - It's off by default.
-  - Rollout after merge: set `SECONDBRAIN_RADAR_ENABLED=true` in `.env`, `npm run build`, restart
-    the api and ui services, then QA `/radar` on desktop and phone.
-  - Deferred: the Lows in spec 010's Risks, plus `docs/optimizations/feed-6-radar-backlog.md`. The
-    top item is an overall deadline on the brief's Radar calls.
-  - After merge, delete the stale untracked `docs/specs/005-*.md` in the main checkout. Main now
-    holds the Abandoned 005 record.
+- **FEED-6 is live** (spec 010, PR #30), and **specs 011 + 012 (Implemented)** on `feat/radar-ui`
+  add to it:
+  - a 60/40 list with a decision panel;
+  - a toolbar, a paged list (10 per page) and a "New & moving" line;
+  - hot-first sort (the default) and Assess / Trial / Adopt / Pass buttons. The buttons go through
+    `POST /api/v1/radar/tools/{slug}/call` (`reject_cross_site`) to Radar's spec 004 route, and
+    each call counts as Radar usage (Radar ADR-009).
+  - Next is Radar spec 002 (triage: what it is, why, solo/work), which fills the panel's "What it
+    is".
 - Recall eval baseline (2026-11-23): PASS, recall@1 0.91, MRR 0.94, warm p95 about 143 ms, over 44 Witt
   notes / 1108 chunks with the MRR gate on.
 - Anthropic: specs 007/008 cut context-blurb spend. Brent raised the workspace limit to $15 on
