@@ -3,7 +3,7 @@ id: 009
 title: SSRF guard in the content fetcher
 project: second-brain
 tier: quick
-status: Approved
+status: Implemented
 version: 0.1.1
 created: '2026-11-29'
 updated: '2026-11-29'
@@ -16,6 +16,9 @@ history:
   date: '2026-11-29'
   note: created
 - status: Approved
+  date: '2026-11-29'
+  note: gate passed
+- status: Implemented
   date: '2026-11-29'
   note: gate passed
 ---
