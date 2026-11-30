@@ -4,7 +4,7 @@ title: Radar page and brief line (FEED-6)
 project: second-brain
 tier: standard
 status: Review
-version: 0.2.0
+version: 0.3.0
 created: '2026-11-29'
 updated: '2026-11-29'
 tags: []
@@ -24,20 +24,36 @@ history:
 ---
 # 010 — Radar page and brief line (FEED-6)
 
+> **v0.3.0 (2026-11-29): round-2 fixes.**
+> - **Digest.** Radar is now a digest *segment* only. It never raises the digest's `count`
+>   (Brent, 2026-11-29), so it can't trigger or duplicate a push.
+> - **Brief line.** It's a status of Radar's latest *complete* run: the maturity stage has
+>   finished after this run's fetch, and the run is under 26 hours old.
+> - **Health.** It's called once per page load, brief or detail, by the orchestrator, not by each
+>   data method.
+> - **Never raises.** `radar_summary` catches everything. The client maps every
+>   `httpx.RequestError`.
+> - **Client lifecycle.** The client is closed after use (a context manager and a `yield`
+>   dependency).
+> - **Test isolation.** It clears the settings cache and patches `make_client` and the briefing
+>   cache.
+> - **Bad cursor.** It's renamed (`bad_cursor`), and the page keeps its rows when it happens.
+> - **Sightings.** They're paired by index, then the first 10 are kept in Radar's order, with no
+>   re-sort.
+> - **Detail models.** History and `untrusted` use loose models.
+> - **Contract mapping.** It names every schema copy and checks nullability.
+> - **Origin.** It's `http` only.
+> - **Label.** The page section is "Last 7 days".
+
 > **v0.2.0 (2026-11-29): round-1 fixes.**
 > - **Compatibility.** It now rests on the `/v1` path and response validation. `schema_version`
 >   is Radar's DB migration level, so the pin is only `>= 1`.
-> - **Brief window.** It covers the latest daily run, from `stages.fetch.last_run_at`, so a change
->   shows on one morning, not two.
+> - **Brief window.** It's anchored on Radar's run bookkeeping.
 > - **Loopback origin.** It's now parsed and compared by exact host.
 > - **Status mapping.** It's complete and checks status before body. Partial failures have a rule.
 > - **Levels.** They include `unknown`.
-> - **Sighting titles.** They come from `untrusted.sightings[i]`.
-> - **Test injection.** It goes through `get_radar_client` and `radar.line.make_client`, and Radar
->   is off by default.
-> - **No Hypothesis.** It's replaced by exhaustive parametrized tests.
+> - **No Hypothesis.** It's replaced by parametrized tables.
 > - **`types.ts`.** It's no longer touched.
-> - **Scenarios.** Many tester gaps are filled.
 > - **Scope.** It stays the full page (Brent, 2026-11-29).
 
 ## Intent
@@ -61,9 +77,10 @@ so plainly and the brief simply leaves the line out.
    phone never reach Radar directly.
 2. Show a `/radar` page that lists tools with maturity, my call and kind, filters by those three
    plus a text search, pages with "Load more", and expands a row into a detail card.
-3. Show "This week" on the page, from Radar's change events for the last 7 days.
-4. Add one line to the morning briefing, e.g. `Radar: 2 new · 1 → established`, covering Radar's
-   latest daily run, and fold its count into the push digest.
+3. Show "Last 7 days" on the page, from Radar's change events for the last 7 days.
+4. Add one line to the morning briefing, e.g. `Radar: 2 new · 1 → established`, describing Radar's
+   latest complete daily run, and repeat it as a segment of the push digest without ever making
+   the digest notify on its own.
 5. Degrade to a clear state when Radar is disabled, unreachable or incompatible: the page shows
    which, and the briefing, digest and every other SecondBrain surface are unaffected.
 6. Reach the page from both `Sidebar.tsx` and `MobileNav.tsx`.
@@ -75,6 +92,9 @@ so plainly and the brief simply leaves the line out.
 - **Setting my call from SecondBrain.** Radar's read API is GET-only by design (Radar spec 001,
   "Writes stay in MCP for v1"). I set calls with `radar_mark` in a Claude session. A write path
   would need a Radar spec first.
+- **Radar-driven push notifications.** Radar changes never raise the digest's `count`. A stateless
+  window over Radar's run bookkeeping can't promise "exactly once" across late or skipped runs,
+  and the weekend review is the main path anyway.
 - **Rendering Radar's weekly digest.** The digest is a vault note (`Radar/Digests/YYYY-Www.md`),
   which SecondBrain already indexes. `/v1/digests/*` isn't used.
 - **Storing, caching or indexing Radar data in SecondBrain.** No new table, file or store. The
@@ -82,7 +102,7 @@ so plainly and the brief simply leaves the line out.
 - **Changing Radar.** No Radar code changes. A real contract-version handshake (separate from
   `schema_version`, which is Radar's DB migration level) would need a Radar spec.
 - **A Radar health dashboard.** Health decides the page state, gives a one-line warning when
-  Radar's last run had a failed stage, and anchors the brief window. Nothing more.
+  Radar's last run had a failed stage, and anchors the brief line. Nothing more.
 
 ## Design
 ```mermaid
@@ -91,19 +111,19 @@ flowchart LR
     API["radar api · 127.0.0.1:8730 · GET /v1/*"]
   end
   subgraph SB["SecondBrain backend"]
-    CFG["config.py (CHANGED) · radar_enabled=False · radar_origin (loopback-validated)"] --> CL
-    CL["radar/client.py (NEW) · RadarClient · sync httpx · Host: 127.0.0.1 · no redirects · status-first mapping"]
+    CFG["config.py (CHANGED) · radar_enabled=False · radar_origin (loopback http)"] --> CL
+    CL["radar/client.py (NEW) · RadarClient (context manager) · sync httpx · Host: 127.0.0.1 · no redirects · status-first mapping"]
     MOD["radar/models.py (NEW) · pydantic mirrors of v1 · Level incl. unknown · RadarResult"]
     CL --> MOD
-    DEP["api/dependencies.py (CHANGED) · get_radar_client"] --> RAPI
-    RAPI["api/radar.py (NEW) · GET /api/v1/radar · GET /api/v1/radar/tools/{slug} · _now() seam"] -->|to_thread| CL
-    LINE["radar/line.py (NEW) · make_client · radar_summary · format_radar_line"] --> CL
-    BR["api/briefing.py (CHANGED) · radar_line + radar_changes · digest segment"] -->|inside existing to_thread| LINE
+    DEP["api/dependencies.py (CHANGED) · get_radar_client (yield, closes)"] --> RAPI
+    RAPI["api/radar.py (NEW) · GET /api/v1/radar · GET /api/v1/radar/tools/{slug} · health once · _now() seam"] -->|to_thread| CL
+    LINE["radar/line.py (NEW) · make_client · radar_summary (catches all) · format_radar_line"] --> CL
+    BR["api/briefing.py (CHANGED) · radar_line + radar_changes · digest segment (no count)"] -->|inside existing to_thread| LINE
   end
   CL -->|"GET /v1/health · /v1/tools · /v1/tools/{slug} · /v1/changes"| API
   subgraph UI["Next.js frontend"]
-    LIB["lib/radar.ts (NEW) · types + fetchers + BriefingRadarFields"]
-    PAGE["app/(dashboard)/radar/page.tsx (NEW) · notice · this week · filters · rows → detail card"]
+    LIB["lib/radar.ts (NEW) · own fetchJSON · types · BriefingRadarFields"]
+    PAGE["app/(dashboard)/radar/page.tsx (NEW) · notice · last 7 days · filters · rows → detail card"]
     RL["components/radar/RadarLine.tsx (NEW) · line prop · on MorningBriefing (CHANGED)"]
     NAV["Sidebar.tsx + MobileNav.tsx (CHANGED) · /radar after Feed"]
   end
@@ -113,66 +133,102 @@ flowchart LR
 
 **Key decisions**
 
-1. **One sync client, run off the event loop.**
+1. **One sync client, run off the event loop, always closed.**
    - **Where it lives.** `secondbrain/radar/client.py` holds `RadarClient`, a thin wrapper over
-     `httpx.Client`.
+     `httpx.Client`. It has `close()`, `__enter__` and `__exit__`.
    - **Off the loop.** The briefing builder is already synchronous and runs in
-     `asyncio.to_thread`. The Radar routes call client methods through
-     `asyncio.to_thread(client.<method>, …)` too.
+     `asyncio.to_thread`. The Radar routes call `asyncio.to_thread(<orchestrator>, client, …)`.
    - **Constructor.**
      `RadarClient(origin: str, *, enabled: bool, timeout: httpx.Timeout, transport: httpx.BaseTransport | None = None)`.
      Two factory presets:
      - `RadarClient.for_page(settings, transport=None)`: `httpx.Timeout(3.0, connect=1.0)`;
      - `RadarClient.for_brief(settings, transport=None)`: `httpx.Timeout(1.5)`.
 
-     A hung Radar adds at most two 1.5 s waits to a cold briefing.
+     These are httpx per-phase timeouts. Against a *hung* Radar, a cold briefing waits about 1.5 s
+     per request, and it makes at most two requests. A slow-trickle server could take longer.
+     I accept that for one user on loopback.
    - **Requests.** GET only, `follow_redirects=False`, header `Host: 127.0.0.1`.
    - **Origin.** `SECONDBRAIN_RADAR_ORIGIN`, default `http://127.0.0.1:8730`. A field validator
-     parses it with `urllib.parse.urlsplit`. It accepts it only when all of these hold:
-     - the scheme is `http` or `https`;
-     - `hostname` is exactly `127.0.0.1` or `localhost` (case-insensitive);
-     - there is no userinfo (`@`);
-     - the path is empty or `/`, with no query and no fragment.
+     parses it with `urllib.parse.urlsplit`:
+     - The scheme must be `http`; Radar serves plain HTTP on loopback.
+     - `hostname` must be exactly `127.0.0.1` or `localhost` (case-insensitive).
+     - There must be no userinfo, and `port` must parse.
+     - Otherwise the error is `radar_origin must be a loopback http origin, got {value!r}`. A port
+       `ValueError` maps to this message too.
+     - A non-empty path other than `/`, a query or a fragment gives
+       `radar_origin must not have a path, got {value!r}`.
 
-     The two errors are `radar_origin must be a loopback http(s) origin, got {value!r}` and
-     `radar_origin must not have a path, got {value!r}`. The stored value has any trailing `/`
-     removed.
+     The stored value is lower-cased, with any trailing `/` removed.
    - **Default off.** `radar_enabled: bool = False`, matching `feed_enabled`: off by default so
-     repo cloners aren't affected. Rollout turns it on in `.env`.
+     repo cloners aren't affected. Rollout turns it on in `.env`. The client owns the disabled
+     check (mapping rule 1). `radar_summary` and the routes never read `radar_enabled`
+     themselves.
 2. **Test injection, and no live Radar in tests.**
-   - **Routes.** They take `client: Annotated[RadarClient, Depends(get_radar_client)]`. The
-     `get_radar_client` dependency in `api/dependencies.py` returns
-     `RadarClient.for_page(get_settings())`. Tests override it with a client on
-     `httpx.MockTransport`.
-   - **Briefing.** It calls `secondbrain.radar.line.make_client(settings)`, a module-level factory
-     that returns `RadarClient.for_brief(settings)`. Tests patch it.
-   - **Conftest.** A new autouse fixture in `tests/conftest.py` sets
-     `SECONDBRAIN_RADAR_ENABLED=false` through `monkeypatch.setenv`. Existing briefing tests then
-     never reach 127.0.0.1:8730, even when Brent's `.env` enables Radar.
+   - **Routes.** They take `client: Annotated[RadarClient, Depends(get_radar_client)]`.
+     `get_radar_client` in `api/dependencies.py` is a `yield` dependency:
+     `with RadarClient.for_page(get_settings()) as c: yield c`. Tests override it with a client
+     on `httpx.MockTransport`.
+   - **Briefing.** `radar_summary` calls
+     `with secondbrain.radar.line.make_client(settings) as client:`, where `make_client` returns
+     `RadarClient.for_brief(settings)`. Tests patch `make_client`, e.g.
+     `lambda s: RadarClient.for_brief(s, transport=recording)`. A disabled test therefore uses
+     settings with `radar_enabled=False` and asserts that the recording transport got no request.
+   - **Conftest.** An autouse fixture in `tests/conftest.py`:
+     - sets `SECONDBRAIN_RADAR_ENABLED=false` through `monkeypatch.setenv`;
+     - calls `dependencies.get_settings.cache_clear()` before and after each test;
+     - patches `secondbrain.radar.line.make_client` to return a disabled client.
+
+     Existing tests, including `tests/test_api_latency.py` with its `MagicMock` settings, then
+     never reach 127.0.0.1:8730. Radar tests build `Settings(...)` directly and re-patch what
+     they need.
+   - **Briefing cache.** Every briefing test resets `secondbrain.api.briefing._cache`, the same
+     way `_CLEAR_CACHE` does in `tests/test_briefing_api.py`.
 3. **Compatibility is the `/v1` path plus validated shapes.**
    - **The path.** `/v1` pins the major version. A 404 on `/v1/health` means "not a v1 Radar", so
      the state is `incompatible`.
    - **`schema_version`.** It's Radar's SQLite `user_version` (its DB migration level), not a
      contract version. Radar spec 002 will raise it to 2 with additive `/v1` fields. SecondBrain
      requires `schema_version >= RADAR_MIN_SCHEMA_VERSION` (1). A higher value is `ok` and is
-     logged once per process at INFO. A value below 1 is `incompatible`.
+     logged once per process at INFO, behind a module flag that tests can reset. A value below 1
+     is `incompatible`.
    - **Response models.** Every Radar response is parsed into pydantic models in
      `secondbrain/radar/models.py`, which mirror Radar's `docs/api/v1.schema.json`. They use
-     `extra="ignore"`, so additive fields don't break anything.
+     `extra="ignore"`.
      - `Level = Literal["hot", "rising", "established", "faded", "unknown"]` (nullable where Radar
        allows null).
      - `MyCall = Literal["assess", "trial", "adopt", "pass"]`.
      - `Kind = Literal["tool", "harness", "addon", "library", "technique", "talk", "other"]`.
+     - `origin` is a plain `str`, so a new Radar origin can't break the page.
 
-     A missing or wrongly typed required field, or an unknown enum value, raises
-     `ValidationError`, so the state is `incompatible` with the error's first location in the
-     detail.
-   - **Contract test.** It checks the models against a committed copy of the schema
+     A missing, wrongly typed or wrongly nulled required field, or an unknown Level/MyCall/Kind
+     value, is a `ValidationError`, so the state is `incompatible`.
+   - **Loose models.** Radar leaves `maturity_history`, `my_call_history` and `untrusted` untyped
+     (dicts), so SecondBrain models them loosely:
+     - `RadarMaturityEvent` has `at`, `kind`, `from_level` and `to_level`, all optional `str`;
+     - `RadarCallEvent` has `at`, `status`, `note` and `actor`, all optional `str`;
+     - `untrusted` is `dict[str, list[dict[str, Any]]]`.
+
+     The contract test can't cover these.
+   - **Contract test.** `secondbrain/radar/contract.py: check_contract(schema) -> list[str]` maps
+     each model to JSON pointers in a committed copy of the schema
      (`tests/fixtures/radar/v1.schema.json`):
-     - its top-level `"version"` is `"v1"`;
-     - every field each model requires is required in the matching definition;
-     - JSON types are compatible;
-     - every enum the models use equals the schema's enum.
+     - `RadarHealth` → `/responses/Health`;
+     - `RadarStageHealth` → `/responses/Health/$defs/StageHealth`;
+     - `RadarToolPage` → `/responses/ToolPage`;
+     - `RadarToolSummary` → every `…/$defs/ToolSummary` (ToolPage, Changes);
+     - `RadarChanges` → `/responses/Changes`;
+     - `RadarChangeItem` → `/responses/Changes/$defs/ChangeItem`;
+     - `RadarToolDetail` → `/responses/ToolDetail`;
+     - `RadarSighting` → `/responses/ToolDetail/$defs/SightingOut`.
+
+     For each mapping it reports `"<Def>.<field>"` when:
+     - a field the model requires isn't required in the schema;
+     - the JSON types are incompatible;
+     - the schema allows null (`anyOf [T, null]`) where the model doesn't;
+     - a Level/MyCall/Kind enum differs from the schema's enum at any location, including both
+       `from_level` and `to_level`.
+
+     The top-level `"version"` must be `"v1"`.
 4. **Status first, then body. One mapping, in the client, which never raises.** Every client
    method returns `RadarResult[T]` with fields `state`, `data: T | None` and
    `detail: str | None`. The mapping goes top to bottom, and the first match wins:
@@ -180,23 +236,26 @@ flowchart LR
    | # | Condition | State | `detail` |
    |---|---|---|---|
    | 1 | `enabled` is false (no request is made) | `disabled` | `None` |
-   | 2 | `httpx.TransportError` (connect, read, timeout, protocol) | `unavailable` | `"{ExceptionClass} at {origin}"` |
+   | 2 | any `httpx.RequestError` (connect, read, timeout, protocol, decoding, too many redirects) | `unavailable` | `"{ExceptionClass} at {origin}"` |
    | 3 | status 5xx | `unavailable` | `"HTTP {status} from {path}"` |
    | 4 | status 1xx or 3xx (redirects aren't followed) | `incompatible` | `"HTTP {status} from {path}"` |
-   | 5 | status 404 on `/v1/tools/{slug}` after an `ok` health | `ok`, with `data=None` (the route turns it into a 404) | `"no radar tool {slug!r}"` |
-   | 6 | status 400 on `/v1/tools` when a `cursor` was sent | `stale_cursor` (internal; the route turns it into a 422) | Radar's `error` text |
-   | 7 | any other 4xx (including Radar's plain-text TrustedHost 400 and the 404 on `/v1/health`) | `incompatible` | `"HTTP {status} from {path}"` |
-   | 8 | 2xx with a body that isn't JSON | `unavailable` | `"non-JSON body from {path}"` |
+   | 5 | status 404 on `/v1/tools/{slug}` | `ok`, with `data=None` (the route turns it into a 404) | `"no radar tool {slug!r}"` |
+   | 6 | status 400 on `/v1/tools` when a `cursor` was sent | `bad_cursor` (internal; the route turns it into a 422) | Radar's `error` text |
+   | 7 | any other 4xx (including Radar's plain-text TrustedHost 400, a 400 without a cursor, and the 404 on `/v1/health`) | `incompatible` | `"HTTP {status} from {path}"` |
+   | 8 | 2xx with an empty body, or a body that isn't valid UTF-8 JSON | `unavailable` | `"non-JSON body from {path}"` |
    | 9 | 2xx JSON that fails the model | `incompatible` | `"{path}: {first error loc} {msg}"` |
    | 10 | health 2xx with `schema_version < 1` | `incompatible` | `"schema_version {n}"` |
    | 11 | otherwise | `ok` | `None` |
 
-   The data methods (`list_tools`, `tool`, `changes_since`) all call `health()` first. If it
-   isn't `ok`, they return its result without requesting their own endpoint. The page notices
-   are:
-   - `disabled`: "Radar is turned off in SecondBrain (`SECONDBRAIN_RADAR_ENABLED`).";
-   - `unavailable`: "Radar isn't responding ({detail}). Is `com.radar.api` running?";
-   - `incompatible`: "Radar's API doesn't match what SecondBrain expects (v1): {detail}."
+   - **Health is checked once, by the orchestrator.** The data methods (`list_tools`, `tool`,
+     `changes_since`) don't call `health()`. The three orchestrators each call `health()` exactly
+     once and make no other request unless it's `ok`:
+     - `radar_page()` and `radar_tool()` in `api/radar.py`;
+     - `radar_summary()` in `radar/line.py`.
+   - **The page notices** are:
+     - `disabled`: "Radar is turned off in SecondBrain (`SECONDBRAIN_RADAR_ENABLED`).";
+     - `unavailable`: "Radar isn't responding ({detail}). Is `com.radar.api` running?";
+     - `incompatible`: "Radar's API doesn't match what SecondBrain expects (v1): {detail}."
 5. **Two proxy routes, shaped for the page. A Radar problem is never a SecondBrain 5xx.**
    - **`GET /api/v1/radar`** returns `RadarPageResponse`. Its query parameters are:
      - `maturity`: `Level`;
@@ -206,44 +265,52 @@ flowchart LR
      - `cursor`: at most 500 characters.
 
      Bad values get FastAPI's 422 and never reach Radar. The response fields are:
-     - `state`, `detail` and `health_ok` (Radar's `ok`, false when its last run had a failed
-       stage; null when the state isn't `ok`);
+     - `state` and `detail`;
+     - `health_ok` (Radar's `ok`, false when its last run had a failed stage; null when the state
+       isn't `ok`);
      - `tools` and `next_cursor`, from `/v1/tools?limit=50&…filters`;
-     - `week: RadarChanges | None`, from `/v1/changes?since=<_now() − 7 days>`;
+     - `week: RadarChanges | None`, from `/v1/changes?since=<_now() − 7 days>`, only when there's
+       no `cursor`;
      - `week_detail: str | None`.
 
-     The rules:
-     - `week` is only fetched when there's no `cursor`.
-     - **Partial failure.** If health is `ok` and `/v1/tools` fails, the response takes the
-       failing state, with `tools=[]` and `week=null`, and `/v1/changes` isn't called. If health
-       and tools succeed and `/v1/changes` fails, the state stays `ok` with the tools, `week` is
-       null, and `week_detail` holds the failure detail. The page then shows "This week couldn't
-       be loaded".
-     - **Stale cursor.** It becomes SecondBrain's 422, `radar list changed; reload the page`.
-     - **Clock seam.** `_now()` in `secondbrain.api.radar` returns `datetime.now(UTC)`, and tests
-       patch it. `since` is sent as `%Y-%m-%dT%H:%M:%SZ`, which Radar's `parse_since` accepts.
+     The orchestration, in order:
+     1. Health. If it isn't `ok`, the response takes that state, with `tools=[]` and `week=null`.
+     2. Tools. If they fail, the response takes the failing state, with `tools=[]` and
+        `week=null`, and `/v1/changes` isn't called. A `bad_cursor` becomes SecondBrain's 422,
+        `invalid cursor; reload the page`.
+     3. Changes. If they fail, the state stays `ok` with the tools, `week` is null, and
+        `week_detail` holds the failure detail.
+
+     The clock seam is `_now()` in `secondbrain.api.radar`, which returns `datetime.now(UTC)`.
+     Every `since` is converted to UTC, truncated to seconds and sent as
+     `%Y-%m-%dT%H:%M:%SZ`, which Radar's `parse_since` accepts.
    - **`GET /api/v1/radar/tools/{slug}`** returns `RadarToolResponse` (`state`, `detail`,
      `tool: RadarToolDetail | None`).
-     - The slug must match `^[^\W_][\w-]{0,199}$`. That's unicode-aware like Radar's slugify, and
-       it excludes a leading `.` or `_`, `/`, `%`-decoded separators and anything over 200
-       characters. Anything else is 422, and Radar gets no request.
+     - The slug is checked with `re.fullmatch(r"[^\W_][\w-]{0,199}", slug)`, so a trailing newline
+       can't slip through. Anything else is 422, and Radar gets no request.
      - The slug is sent `urllib.parse.quote(slug, safe="")`-encoded.
-     - Any non-`ok` state is 200 with `tool=null`.
+     - Health is checked first. Any non-`ok` state is 200 with `tool=null`.
      - An unknown slug is HTTP 404 `no radar tool '{slug}'`.
-6. **The brief line covers Radar's latest daily run, never fatally.**
-   - `radar_summary(settings, now)` lives in `secondbrain/radar/line.py` and returns
-     `(line | None, count)`. `_build_briefing` calls it with `datetime.now(UTC)`. It:
-     1. builds a client with `make_client(settings)`;
-     2. calls `health()`;
-     3. takes `since = stages["fetch"].last_run_at`, the start of Radar's latest daily run.
-        Change events from that run (`new` from notability at fetch/resolve, maturity events
-        later) all carry `at >= since`.
-     4. calls `changes_since(since)` and formats the result.
-   - A brief opened twice a day, or on two mornings before the next run, therefore never counts
-     one run's changes twice, and each run's changes notify once.
-   - Any non-`ok` state, a missing fetch run, a fetch run older than 48 hours (Radar has stalled,
-     so don't repeat stale news), or a failed changes call gives `(None, 0)` and one WARNING log.
-     It never raises.
+6. **The brief line is a status of Radar's latest complete run, and it never raises.**
+   - **What it calls.** `radar_summary(settings, now) -> tuple[str | None, int]` lives in
+     `secondbrain/radar/line.py`. `_build_briefing` calls it with `datetime.now(UTC)`. Its whole
+     body, including `make_client`, is in `try/except Exception`. On any failure it logs one
+     WARNING from `secondbrain.radar.line` and returns `(None, 0)`, the same pattern as
+     `_feed_counts`. Steps:
+     1. `health()`.
+     2. Read `fetch = stages.get("fetch")` and `maturity = stages.get("maturity")`.
+        - **Complete run:** both exist with non-null `last_run_at`, and
+          `maturity.last_run_at >= fetch.last_run_at`. Radar writes a stage's `runs` row when the
+          stage finishes, so this means the latest run got through maturity.
+        - **Fresh:** `now - fetch.last_run_at <= 26 h`.
+        - **Otherwise** return `(None, 0)`, and make no changes request. That covers an
+          incomplete run, a stall, or no run yet.
+     3. `changes_since(fetch.last_run_at)`. Events from that run (`new` from notability at
+        fetch/resolve, maturity events later) all have `at >= since`.
+     4. `format_radar_line(...)`.
+   - **Logging.** A `disabled` state logs nothing. Any other non-`ok` state logs one WARNING.
+   - **Meaning.** The line says "what Radar's latest run found". Opening the brief again before
+     the next run shows the same line on purpose. It's a status line, and it never drives a push.
    - **`format_radar_line(changes) -> tuple[str | None, int]`** is pure. Segments are joined with
      ` · ` after `Radar: `, in this fixed order:
      1. `N new`;
@@ -253,49 +320,56 @@ flowchart LR
      4. `N revived`;
      5. `N faded`.
 
-     `count` is the sum of all five lists. It's `None` when count is 0. The numbers in the line
-     always sum to `count`.
+     `count` is the sum of all five lists. It's `None` when count is 0, and the numbers in the
+     line always sum to `count`.
    - **Briefing fields.** `BriefingResponse` gains `radar_line: str | None = None` and
      `radar_changes: int = 0`. The existing 60-second briefing cache covers both.
-   - **Digest.** It gets a `N on Radar` segment after every feed segment, including `N more`, and
-     `count` includes `radar_changes`. Because the window is per run, a Radar-only day notifies
-     once.
+   - **Digest.** When the digest is already sending (`count > 0` from tasks and feed), its body
+     gets an `N on Radar` segment after every feed segment, including `N more`. `radar_changes`
+     is **not** added to `count`, so a Radar-only day stays "All clear".
 7. **Frontend: separate files, so PR #28 merges cleanly.**
-   - **`frontend/src/lib/radar.ts`** holds the Radar types and fetchers, plus
-     `type BriefingRadarFields = { radar_line?: string | null; radar_changes?: number }`.
-     `MorningBriefing` reads `(data as BriefingResponse & BriefingRadarFields).radar_line`, so
-     `types.ts` and `api.ts` (both rewritten by PR #28) aren't touched. Fetchers use
-     `/api/v1/radar…` only, with a 30-second timeout.
+   - **`frontend/src/lib/radar.ts`** holds:
+     - the Radar types and fetchers (`/api/v1/radar…` only);
+     - its own small `fetchJSON`, with a 30-second timeout, that returns `{status, body}` and
+       parses the JSON `detail` from a non-2xx response. It isn't exported from or shared with
+       `api.ts`, which PR #28 rewrites;
+     - `type BriefingRadarFields = { radar_line?: string | null; radar_changes?: number }`.
+       `MorningBriefing` reads `(data as BriefingResponse & BriefingRadarFields).radar_line`, so
+       `types.ts` isn't touched.
    - **The page** (`app/(dashboard)/radar/page.tsx`), top to bottom:
-     1. the state notice, with the detail text, when the state isn't `ok`, or when the
-        SecondBrain call itself fails (a rejected fetch or a non-2xx is shown as
-        `unavailable`);
+     1. the state notice, with the detail text, when the state isn't `ok`, or when the first-page
+        call to SecondBrain fails (a rejected fetch or a non-2xx is shown as `unavailable`);
      2. a warning, "Radar's last run had a failed stage", when `health_ok` is false;
-     3. "This week", grouped New / Jumps / Buzz / Revived / Faded (hidden when every list is
-        empty; "This week couldn't be loaded" when `week_detail` is set);
+     3. "Last 7 days", grouped New / Jumps / Buzz / Revived / Faded (hidden when every list is
+        empty; "Last 7 days couldn't be loaded" when `week_detail` is set);
      4. filters: maturity chips (the five levels), my-call chips (four), a kind dropdown, and a
-        search box submitted on Enter (no debounce). Changing any filter replaces the rows and
-        drops the cursor;
-     5. tool rows, with "Load more" only while `next_cursor` is non-null; Load more appends.
+        search box submitted on Enter (no debounce). Filters combine. Changing any filter replaces
+        the rows and drops the cursor;
+     5. tool rows, with "Load more" only while `next_cursor` is non-null. Load more sends the
+        active filters plus `cursor` and appends. If Load more gets a 422, the page keeps the
+        existing rows, hides Load more, and shows the response's `detail` with a "Reload" button.
    - **Rows** show the name, a kind chip (or "—"), a maturity chip ("unknown" for both null and
      `"unknown"`), a my-call chip (or "—"), stars with the 7-day delta, and last seen.
    - **Clicking a row** toggles a detail card from `/api/v1/radar/tools/{slug}`. It shows:
      - the note and aliases;
-     - maturity history and my-call history;
-     - the 10 most recent sightings, newest first by `seen_at`. Each has a date, `source_id`, a
-       link, and a title from `untrusted.sightings[i]`, matched by index as Radar builds it;
-     - other `untrusted` fields as plain text under "From sources";
+     - maturity history (`at`, `from_level → to_level`) and my-call history (`at`, `status`,
+       `note`);
+     - sightings. Pair `sightings[i]` with `untrusted.sightings[i]` by index first (Radar builds
+       both from one query, `seen_at DESC, id DESC`), then take the first 10 in Radar's order,
+       with no re-sort. Each shows its date, `source_id`, link, `title` and `snippet` (as text);
      - a footnote, "Set my call with `radar_mark` in a Claude session".
 
      If the detail call returns 404 or a non-`ok` state, the card shows "Couldn't load details:
      {detail}".
    - **Third-party text is data.**
-     - Every Radar string is rendered as a React text node. No file under `components/radar/`
-       contains `dangerouslySetInnerHTML`, and a static test checks this.
+     - Every Radar string is rendered as a React text node. A non-string `untrusted` value is
+       rendered as `JSON.stringify(value)` text.
+     - No file under `components/radar/` or `app/(dashboard)/radar/` contains
+       `dangerouslySetInnerHTML`, and a static test checks this.
      - An `href` is rendered only for URLs matching `^https?://`, with
        `rel="noopener noreferrer nofollow"` and `target="_blank"`. Anything else is plain text.
    - **`RadarLine.tsx`** takes `line: string | null`. It renders a link to `/radar` with that text,
-     or nothing. It's mounted on `MorningBriefing` directly below `<FeedBlock />`.
+     or nothing. It's mounted on `MorningBriefing` directly after `<FeedBlock />`.
    - **Nav.** A `/radar` entry with lucide's `Radar` icon goes right after Feed in Sidebar's
      `toolsNavItems` (with a `NAV_COLORS` entry) and in MobileNav's `moreItems`.
 8. **Vitest comes from PR #28, byte-identical.**
@@ -306,27 +380,31 @@ flowchart LR
      sees identical changes on both sides and merges cleanly. Check this with
      `git diff origin/feat/006-feed-2-slice-1 -- <those files>`, which must be empty.
    - Add no other frontend dependency.
-   - The backend needs no new dependency. Hypothesis (also added by PR #28) isn't used, and
-     parametrized tests cover the two invariants instead (see Properties).
+   - The backend needs no new dependency. Hypothesis isn't used, and parametrized tables cover the
+     invariants instead (see Properties).
 
 ## Acceptance Criteria
 ```gherkin
 Feature: Radar client (secondbrain/radar/client.py), tested with httpx.MockTransport
 
   Scenario: healthy v1 Radar returns parsed tools
-    Given a mock Radar whose /v1/health returns ok true and schema_version 1
-    And whose /v1/tools returns one tool "orca" with maturity "hot"
+    Given a mock Radar whose /v1/tools returns one tool "orca" with maturity "hot"
     When RadarClient.list_tools() is called
     Then the result state is "ok"
     And the result data has one tool with slug "orca" and maturity "hot"
 
-  Scenario: a literal "unknown" maturity parses
-    Given a healthy mock Radar whose /v1/tools returns a tool with maturity "unknown"
+  Scenario: data methods do not call health
+    Given a recording mock Radar
+    When list_tools(), tool("orca") and changes_since(since) are called
+    Then /v1/health was never requested
+
+  Scenario: a literal "unknown" maturity and an unseen origin parse
+    Given a mock Radar whose /v1/tools returns a tool with maturity "unknown" and origin "imported"
     When RadarClient.list_tools() is called
     Then the result state is "ok"
 
   Scenario: every request uses GET, Host 127.0.0.1 and the filters
-    Given a mock Radar that records requests
+    Given a recording mock Radar
     When RadarClient.list_tools(maturity="hot", q="mcp") is called
     Then every recorded request is a GET with header Host "127.0.0.1"
     And the /v1/tools request has query maturity=hot, q=mcp, limit=50
@@ -348,6 +426,12 @@ Feature: Radar client (secondbrain/radar/client.py), tested with httpx.MockTrans
   Scenario: Radar times out
     Given a mock transport that raises httpx.ReadTimeout
     When RadarClient.changes_since(since) is called
+    Then the result state is "unavailable"
+    And no exception is raised
+
+  Scenario: a broken content encoding is unavailable, not raised
+    Given a mock Radar whose /v1/health returns 200 with header Content-Encoding "gzip" and body "not gzip"
+    When RadarClient.health() is called
     Then the result state is "unavailable"
     And no exception is raised
 
@@ -376,47 +460,46 @@ Feature: Radar client (secondbrain/radar/client.py), tested with httpx.MockTrans
       | 404    |
       | 422    |
 
-  Scenario Outline: health gates every data method
-    Given a mock Radar whose /v1/health returns <health>
-    When RadarClient.<method> is called
-    Then the result state is "<state>"
-    And the <endpoint> endpoint was not requested
+  Scenario: a 400 on tools without a cursor is incompatible
+    Given a mock Radar whose /v1/tools returns 400 {"error": "bad maturity"}
+    When RadarClient.list_tools(maturity="hot") is called
+    Then the result state is "incompatible"
+    And the result detail contains "HTTP 400"
 
-    Examples:
-      | health                  | method          | endpoint      | state        |
-      | 404                     | list_tools()    | /v1/tools     | incompatible |
-      | 404                     | tool("orca")    | /v1/tools/orca | incompatible |
-      | 404                     | changes_since() | /v1/changes   | incompatible |
-      | schema_version 0        | list_tools()    | /v1/tools     | incompatible |
-      | schema_version 0        | tool("orca")    | /v1/tools/orca | incompatible |
-      | schema_version 0        | changes_since() | /v1/changes   | incompatible |
+  Scenario: a 400 on tools with a cursor is a bad cursor
+    Given a mock Radar whose /v1/tools returns 400 {"error": "bad cursor 'zz'"} when a cursor is sent
+    When RadarClient.list_tools(cursor="zz") is called
+    Then the result state is "bad_cursor"
+    And the result detail is "bad cursor 'zz'"
 
-  Scenario: a newer schema_version is still compatible
+  Scenario: a newer schema_version is still compatible and logged once
     Given a mock Radar whose /v1/health returns schema_version 2
-    When RadarClient.list_tools() is called
-    Then the result state is "ok"
+    When RadarClient.health() is called twice
+    Then both result states are "ok"
+    And exactly one INFO record mentions "schema_version 2"
+
+  Scenario: an older schema_version is incompatible
+    Given a mock Radar whose /v1/health returns schema_version 0
+    When RadarClient.health() is called
+    Then the result state is "incompatible"
+    And the result detail contains "schema_version 0"
 
   Scenario: a response missing a required field is incompatible
-    Given a healthy mock Radar whose /v1/tools returns a tool without "slug"
+    Given a mock Radar whose /v1/tools returns a tool without "slug"
     When RadarClient.list_tools() is called
     Then the result state is "incompatible"
     And the result detail contains "slug"
 
   Scenario: an unknown enum value is incompatible
-    Given a healthy mock Radar whose /v1/tools returns a tool with maturity "lukewarm"
+    Given a mock Radar whose /v1/tools returns a tool with maturity "lukewarm"
     When RadarClient.list_tools() is called
     Then the result state is "incompatible"
     And the result detail contains "maturity"
 
   Scenario: an additive Radar field is ignored
-    Given a healthy mock Radar whose /v1/tools tool carries an extra field "tags"
+    Given a mock Radar whose /v1/tools tool carries an extra field "tags"
     When RadarClient.list_tools() is called
     Then the result state is "ok"
-
-  Scenario: a stale cursor is reported as such
-    Given a healthy mock Radar whose /v1/tools returns 400 {"error": "bad cursor 'zz'"} when a cursor is sent
-    When RadarClient.list_tools(cursor="zz") is called
-    Then the result state is "stale_cursor"
 
   Scenario: disabled Radar makes no network call
     Given a RadarClient built with enabled false on a recording transport
@@ -429,6 +512,10 @@ Feature: Radar client (secondbrain/radar/client.py), tested with httpx.MockTrans
     Then the page client's httpx timeout is read 3.0 and connect 1.0
     And the brief client's httpx timeout is 1.5 for connect, read, write and pool
 
+  Scenario: the client closes its connection pool
+    When a RadarClient is used in a with block
+    Then its httpx.Client is closed after the block
+
 Feature: Radar origin setting (config.py)
 
   Scenario: the default origin is loopback and Radar is off by default
@@ -436,14 +523,14 @@ Feature: Radar origin setting (config.py)
     Then Settings().radar_origin is "http://127.0.0.1:8730"
     And Settings().radar_enabled is false
 
-  Scenario Outline: loopback origins are accepted
+  Scenario Outline: loopback origins are accepted and normalised
     Given SECONDBRAIN_RADAR_ORIGIN is "<origin>"
     Then Settings().radar_origin is "<stored>"
 
     Examples:
       | origin                   | stored                  |
       | http://localhost:8730    | http://localhost:8730   |
-      | https://127.0.0.1:8730   | https://127.0.0.1:8730  |
+      | HTTP://LOCALHOST:8730    | http://localhost:8730   |
       | http://127.0.0.1:8730/   | http://127.0.0.1:8730   |
 
   Scenario Outline: non-loopback and lookalike origins are refused
@@ -458,46 +545,77 @@ Feature: Radar origin setting (config.py)
       | http://127.0.0.1.evil.com:8730  |
       | http://localhost.evil.com:8730  |
       | ftp://127.0.0.1:8730            |
+      | https://127.0.0.1:8730          |
+      | http://[::1]:8730               |
+      | http://:8730                    |
+      | http://127.0.0.1:99999          |
 
-  Scenario: an origin with a path is refused
-    Given SECONDBRAIN_RADAR_ORIGIN is "http://127.0.0.1:8730/v1"
+  Scenario Outline: an origin with a path, query or fragment is refused
+    Given SECONDBRAIN_RADAR_ORIGIN is "<origin>"
     When Settings() is constructed
     Then a pydantic ValidationError is raised whose message contains "radar_origin must not have a path"
+
+    Examples:
+      | origin                       |
+      | http://127.0.0.1:8730/v1     |
+      | http://127.0.0.1:8730?x=1    |
+      | http://127.0.0.1:8730#f      |
+
+  Scenario: the test environment never enables Radar
+    Given a temporary .env with SECONDBRAIN_RADAR_ENABLED=true
+    When Settings() is built under the autouse conftest fixture
+    Then radar_enabled is false
 
 Feature: Radar contract (tests/fixtures/radar/v1.schema.json)
 
   Scenario: SecondBrain's models match the pinned schema
     Given the committed copy of Radar's v1.schema.json
-    Then its top-level "version" is "v1"
-    And every required field of RadarToolSummary, RadarToolDetail, RadarChangeItem, RadarChanges, RadarToolPage and RadarHealth is required in the matching schema definition
-    And each of those fields' JSON types is compatible with the schema's
-    And the Level, MyCall and Kind values equal the schema's enums
+    When check_contract runs
+    Then it reports nothing
+    And the schema's top-level "version" is "v1"
 
-  Scenario: a removed required field fails the contract check
-    Given a copy of the schema with "slug" removed from ToolSummary.required
-    When the contract check runs against it
+  Scenario Outline: a removed required field is reported in every copy
+    Given a copy of the schema with "slug" removed from <pointer>.required
+    When check_contract runs against it
     Then it reports "ToolSummary.slug"
 
-  Scenario: a type drift fails the contract check
-    Given a copy of the schema with ToolSummary.stars typed "string"
-    When the contract check runs against it
+    Examples:
+      | pointer                               |
+      | /responses/ToolPage/$defs/ToolSummary |
+      | /responses/Changes/$defs/ToolSummary  |
+
+  Scenario: a type drift is reported
+    Given a copy of the schema with ToolPage's ToolSummary.stars typed "string"
+    When check_contract runs against it
     Then it reports "ToolSummary.stars"
 
-  Scenario: an enum drift fails the contract check
-    Given a copy of the schema with "lukewarm" added to the maturity enum
-    When the contract check runs against it
-    Then it reports "maturity"
+  Scenario: a nullability drift is reported
+    Given a copy of the schema with ToolPage's ToolSummary.name as anyOf [string, null]
+    When check_contract runs against it
+    Then it reports "ToolSummary.name"
+
+  Scenario Outline: an enum drift is reported wherever the enum appears
+    Given a copy of the schema with "lukewarm" added to the level enum at <field>
+    When check_contract runs against it
+    Then it reports "<field>"
+
+    Examples:
+      | field                  |
+      | ToolSummary.maturity   |
+      | ChangeItem.to_level    |
+      | ChangeItem.from_level  |
 
 Feature: Radar proxy routes (api/radar.py), client injected via get_radar_client
 
   Scenario: the page payload on a healthy Radar
-    Given a healthy mock Radar with 2 tools and 1 "new" change this week
+    Given a healthy mock Radar with 2 tools and 1 "new" change in the last 7 days
     When GET /api/v1/radar is requested
     Then the response is 200 with state "ok", 2 tools and health_ok true
     And week.new has 1 tool and week_detail is null
+    And /v1/health was requested exactly once
 
   Scenario: the week window is the last 7 days
-    Given _now() returns 2026-11-29T12:00:00Z
+    Given _now() returns 2026-11-29T12:00:00.123456+00:00
     When GET /api/v1/radar is requested
     Then Radar received /v1/changes with since "2026-11-22T12:00:00Z"
 
@@ -517,11 +635,12 @@ Feature: Radar proxy routes (api/radar.py), client injected via get_radar_client
     And Radar received no request
 
     Examples:
-      | query               |
-      | maturity=lukewarm   |
-      | status=maybe        |
-      | kind=gadget         |
-      | q=<101 characters>  |
+      | query                   |
+      | maturity=lukewarm       |
+      | status=maybe            |
+      | kind=gadget             |
+      | q=<101 characters>      |
+      | cursor=<501 characters> |
 
   Scenario: a 100-character search is accepted
     When GET /api/v1/radar with q of exactly 100 characters is requested
@@ -533,16 +652,19 @@ Feature: Radar proxy routes (api/radar.py), client injected via get_radar_client
     Then the response is 200 with state "disabled", tools [] and week null
     And the transport received no request
 
-  Scenario: Radar down gives a 200 with the state, not a 5xx
-    Given a mock transport that raises httpx.ConnectError
+  Scenario Outline: a non-ok health stops the page before any data call
+    Given a mock Radar whose /v1/health <health>
     When GET /api/v1/radar is requested
-    Then the response is 200 with state "unavailable", tools [] and week null
-    And the detail contains "ConnectError"
+    Then the response is 200 with state "<state>", tools [] and week null
+    And the detail contains "<detail>"
+    And Radar did not receive /v1/tools or /v1/changes
 
-  Scenario: Radar incompatible gives a 200 with the state
-    Given a mock Radar whose /v1/health returns 404
-    When GET /api/v1/radar is requested
-    Then the response is 200 with state "incompatible" and a detail containing "HTTP 404"
+    Examples:
+      | health                         | state        | detail       |
+      | raises httpx.ConnectError      | unavailable  | ConnectError |
+      | returns 503                    | unavailable  | HTTP 503     |
+      | returns 404                    | incompatible | HTTP 404     |
+      | returns schema_version 0       | incompatible | schema_version 0 |
 
   Scenario: tools failing after a good health takes the failing state
     Given a healthy mock Radar whose /v1/tools returns 503
@@ -560,16 +682,18 @@ Feature: Radar proxy routes (api/radar.py), client injected via get_radar_client
     Given a mock Radar whose /v1/health returns ok false, with 2 tools and 1 new change
     When GET /api/v1/radar is requested
     Then the response state is "ok", health_ok is false, there are 2 tools and week.new has 1 tool
+    And Radar received /v1/tools
 
-  Scenario: a stale cursor is SecondBrain's 422
+  Scenario: a bad cursor is SecondBrain's 422
     Given a healthy mock Radar whose /v1/tools returns 400 when cursor "zz" is sent
     When GET /api/v1/radar?cursor=zz is requested
-    Then the response is 422 with detail "radar list changed; reload the page"
+    Then the response is 422 with detail "invalid cursor; reload the page"
 
   Scenario: tool detail
     Given a healthy mock Radar with tool "orca"
     When GET /api/v1/radar/tools/orca is requested
     Then the response is 200 with state "ok" and tool.slug "orca"
+    And /v1/health was requested exactly once
 
   Scenario: tool detail for an unknown slug
     Given a healthy mock Radar whose /v1/tools/nope returns 404 {"error": "no tool 'nope'"}
@@ -580,72 +704,126 @@ Feature: Radar proxy routes (api/radar.py), client injected via get_radar_client
     Given a mock transport that raises httpx.ConnectError
     When GET /api/v1/radar/tools/orca is requested
     Then the response is 200 with state "unavailable" and tool null
+    And Radar did not receive /v1/tools/orca
 
   Scenario: tool detail with an invalid body
     Given a healthy mock Radar whose /v1/tools/orca body lacks "slug"
     When GET /api/v1/radar/tools/orca is requested
     Then the response is 200 with state "incompatible" and tool null
 
-  Scenario Outline: bad slugs are rejected before reaching Radar
+  Scenario Outline: bad slugs never reach Radar
     When GET /api/v1/radar/tools/<raw path segment> is requested
-    Then the response is 422
+    Then the response is <status>
     And Radar received no request
 
     Examples:
-      | raw path segment     |
-      | %2E%2E               |
-      | a%2Fb                |
-      | .hidden              |
-      | _x                   |
-      | <201 × "a">          |
+      | raw path segment | status |
+      | %2E%2E           | 422    |
+      | .hidden          | 422    |
+      | _x               | 422    |
+      | orca%0A          | 422    |
+      | <201 × "a">      | 422    |
+      | a%2Fb            | 404    |
 
-  Scenario: a unicode slug is quoted, not rejected
-    When GET /api/v1/radar/tools/café is requested
-    Then Radar received a request for raw path "/v1/tools/caf%C3%A9"
+  Scenario Outline: boundary slugs are forwarded
+    When GET /api/v1/radar/tools/<slug> is requested
+    Then Radar received a request for raw path "/v1/tools/<sent>"
 
-  Scenario: the routes run the client off the event loop
+    Examples:
+      | slug        | sent          |
+      | <200 × "a"> | <200 × "a">   |
+      | a_b         | a_b           |
+      | café        | caf%C3%A9     |
+
+  Scenario Outline: the routes run the client off the event loop
     Given secondbrain.api.radar.asyncio.to_thread is patched with a recording wrapper
-    When GET /api/v1/radar is requested
-    Then to_thread was called with a bound RadarClient method
+    When GET <route> is requested
+    Then to_thread was called with the route's orchestrator and the injected RadarClient
+
+    Examples:
+      | route                     |
+      | /api/v1/radar             |
+      | /api/v1/radar/tools/orca  |
 
 Feature: Radar line in the briefing and digest
 
-  Scenario: the line covers the latest daily run
+  Scenario: the line describes the latest complete run
     Given now is 2026-11-29T16:00:00Z
-    And a healthy mock Radar whose health stages.fetch.last_run_at is "2026-11-29T14:30:00Z"
-    And whose /v1/changes returns 2 new, 1 jump to "established" and 1 faded
+    And health stages fetch.last_run_at "2026-11-29T14:30:00Z" and maturity.last_run_at "2026-11-29T14:36:00Z"
+    And /v1/changes returns 2 new, 1 jump to "established" and 1 faded
     When radar_summary(settings, now) is called
     Then it returns ("Radar: 2 new · 1 → established · 1 faded", 4)
     And Radar received /v1/changes with since "2026-11-29T14:30:00Z"
+    And /v1/health was requested exactly once
 
-  Scenario: the same run is not counted on the next morning before the next run
-    Given now is 2026-11-30T14:00:00Z
-    And the latest fetch run is still "2026-11-29T14:30:00Z"
-    When radar_summary(settings, now) is called
-    Then Radar received /v1/changes with since "2026-11-29T14:30:00Z"
-    And the window does not include any earlier run
+  Scenario: an earlier run's events are outside the window
+    Given a mock /v1/changes that filters its events by the since it receives
+    And one "new" event at 2026-11-28T15:00:00Z and one at 2026-11-29T15:00:00Z
+    And the latest complete run's fetch.last_run_at is "2026-11-29T14:30:00Z"
+    When radar_summary(settings, 2026-11-29T16:00:00Z) is called
+    Then it returns ("Radar: 1 new", 1)
 
-  Scenario: a stalled Radar shows no line
-    Given now is 2026-12-02T16:00:00Z and the latest fetch run is "2026-11-29T14:30:00Z"
+  Scenario: a run in progress shows no line
+    Given fetch.last_run_at "2026-11-30T14:30:00Z" and maturity.last_run_at "2026-11-29T14:36:00Z"
+    When radar_summary(settings, 2026-11-30T14:40:00Z) is called
+    Then it returns (None, 0)
+    And /v1/changes was not requested
+
+  Scenario Outline: the 26-hour freshness boundary
+    Given a complete run with fetch.last_run_at "2026-11-29T14:30:00Z"
+    When radar_summary(settings, <now>) is called
+    Then the result is <result>
+
+    Examples:
+      | now                   | result                          |
+      | 2026-11-30T16:29:00Z  | a line, with /v1/changes requested |
+      | 2026-11-30T16:31:00Z  | (None, 0), with no /v1/changes request |
+
+  Scenario Outline: missing stage data shows no line
+    Given health stages <stages>
     When radar_summary(settings, now) is called
     Then it returns (None, 0)
     And /v1/changes was not requested
 
-  Scenario: no fetch run yet shows no line
-    Given a healthy mock Radar whose stages.fetch.last_run_at is null
+    Examples:
+      | stages                                   |
+      | {}                                       |
+      | fetch with last_run_at null              |
+      | fetch present, maturity missing          |
+
+  Scenario: since is normalised to whole UTC seconds
+    Given a complete run with fetch.last_run_at "2026-11-29T14:30:00.5+00:00"
     When radar_summary(settings, now) is called
-    Then it returns (None, 0)
+    Then Radar received /v1/changes with since "2026-11-29T14:30:00Z"
 
   Scenario: changes failing after a good health shows no line
-    Given a healthy mock Radar whose /v1/changes returns 503
+    Given a complete recent run and /v1/changes returning 503
     When radar_summary(settings, now) is called
     Then it returns (None, 0)
-    And no exception is raised
+    And exactly one WARNING record comes from "secondbrain.radar.line"
 
   Scenario: a failed stage still produces a line
-    Given a mock Radar whose health is ok false with a recent fetch run and 1 new change
+    Given health ok false with a complete recent run and 1 new change
     When radar_summary(settings, now) is called
     Then it returns ("Radar: 1 new", 1)
+
+  Scenario: disabled Radar logs nothing
+    Given settings with radar_enabled false
+    When radar_summary(settings, now) is called
+    Then it returns (None, 0)
+    And no log record comes from "secondbrain.radar.line"
+
+  Scenario Outline: internal errors never reach the briefing
+    Given <fault>
+    When GET /api/v1/briefing is requested
+    Then the response is 200 with radar_line null and radar_changes 0
+    And exactly one WARNING record comes from "secondbrain.radar.line"
+
+    Examples:
+      | fault                                                                 |
+      | radar.line.make_client is patched to raise RuntimeError("boom")        |
+      | health returns fetch.last_run_at "2026-11-29T14:30:00" with no offset |
+      | radar.line.format_radar_line is patched to raise ValueError            |
 
   Scenario: the full segment order
     Given changes with 1 new, 1 jump to "rising", 1 buzz, 1 revived and 1 faded
@@ -663,37 +841,44 @@ Feature: Radar line in the briefing and digest
     Then it returns (None, 0)
 
   Scenario: the briefing carries the line
-    Given radar.line.make_client is patched to a healthy mock with 2 new changes in the latest run
+    Given the briefing cache is reset
+    And radar.line.make_client returns RadarClient.for_brief(enabled settings, transport=a healthy mock with 2 new changes in the latest complete run)
     When GET /api/v1/briefing is requested
     Then radar_line is "Radar: 2 new" and radar_changes is 2
 
+  Scenario: the briefing cache covers Radar
+    Given the briefing cache is reset and make_client uses a recording healthy mock
+    When GET /api/v1/briefing is requested twice within 60 seconds
+    Then the recording transport saw one /v1/health and one /v1/changes
+
   Scenario: Radar down leaves the briefing intact
-    Given the fixture vault and radar.line.make_client patched to a ConnectError transport
+    Given the fixture vault, the briefing cache reset before each build, and make_client using a ConnectError transport
     When GET /api/v1/briefing is requested
     Then the response is 200
     And radar_line is null and radar_changes is 0
-    And every non-radar field equals the same briefing built with radar_enabled false
+    And every non-radar field equals the briefing built with a disabled client
     And no exception is raised
 
   Scenario: Radar disabled makes no call from the briefing
-    Given settings with radar_enabled false and a recording transport
+    Given the briefing cache is reset
+    And make_client returns RadarClient.for_brief(settings with radar_enabled false, transport=recording)
     When GET /api/v1/briefing is requested
     Then radar_line is null
-    And the transport received no request
+    And the recording transport received no request
 
-  Scenario: the digest puts Radar after the feed segments
+  Scenario: the latency test's mocked settings stay safe
+    Given tests/test_api_latency.py's MagicMock settings override
+    When its briefing request runs under the autouse fixture
+    Then it passes and no request reaches 127.0.0.1:8730
+
+  Scenario: the digest adds Radar after the feed segments without counting it
     Given a briefing with 1 overdue task, feed_counts {"ai": 2, "general": 1} and radar_changes 3
     When the digest is built
     Then the body is "1 overdue · 2 AI updates · 1 more · 3 on Radar"
-    And count is 7
+    And count is 4
 
-  Scenario: the digest with Radar only
+  Scenario: Radar alone never makes the digest notify
     Given a briefing with no tasks, no feed items and radar_changes 3
-    When the digest is built
-    Then the body is "3 on Radar" and count is 3
-
-  Scenario: the digest stays all-clear without Radar changes
-    Given a briefing with no tasks, no feed items and radar_changes 0
     When the digest is built
     Then the body is "All clear — nothing needs attention." and count is 0
 
@@ -709,20 +894,20 @@ Feature: Radar page (frontend, vitest + Testing Library, fetch mocked)
     When the Radar page renders
     Then its row shows "unknown", "—" and "—"
 
-  Scenario: "This week" groups the week's changes
+  Scenario: "Last 7 days" groups the week's changes
     Given week has 1 new tool "Herder" and 1 jump of "Orca" to "established"
     When the Radar page renders
-    Then a "This week" section shows "Herder" under New and "Orca → established" under Jumps
+    Then a "Last 7 days" section shows "Herder" under New and "Orca → established" under Jumps
 
   Scenario: an empty week hides the section
     Given week has every list empty
     When the Radar page renders
-    Then no "This week" heading is present
+    Then no "Last 7 days" heading is present
 
   Scenario: a failed week shows a short notice and the tools
     Given state "ok", 1 tool, week null and week_detail "non-JSON body from /v1/changes"
     When the Radar page renders
-    Then "This week couldn't be loaded" is shown and the tool row is shown
+    Then "Last 7 days couldn't be loaded" is shown and the tool row is shown
 
   Scenario Outline: each filter control refetches with its parameter
     When the user <action>
@@ -732,18 +917,22 @@ Feature: Radar page (frontend, vitest + Testing Library, fetch mocked)
       | action                                  | param           |
       | clicks the "rising" maturity chip        | maturity=rising |
       | clicks the "trial" my-call chip          | status=trial    |
-      | selects "harness" in the kind select     | kind=harness    |
+      | selects "harness" in the kind dropdown   | kind=harness    |
       | types "mcp" in search and presses Enter  | q=mcp           |
 
-  Scenario: Load more appends the next page
-    Given the first response has 1 tool and next_cursor "c1"
+  Scenario: filters combine
+    When the user clicks the "rising" maturity chip and then the "trial" my-call chip
+    Then the last fetch URL contains "maturity=rising" and "status=trial"
+
+  Scenario: Load more keeps the filters and appends
+    Given the "hot" maturity chip is selected and the response has 1 tool and next_cursor "c1"
     When the user clicks "Load more"
-    Then fetch is called with "cursor=c1"
+    Then fetch is called with a URL containing "maturity=hot" and "cursor=c1"
     And the second page's tools appear below the first
 
   Scenario: changing a filter after Load more replaces the rows
     Given two pages are loaded
-    When the user clicks the "hot" maturity chip
+    When the user clicks the "established" maturity chip
     Then only the new response's rows are shown
 
   Scenario: no Load more without a cursor
@@ -751,16 +940,25 @@ Feature: Radar page (frontend, vitest + Testing Library, fetch mocked)
     When the Radar page renders
     Then there is no "Load more" button
 
+  Scenario: a bad cursor keeps the rows and offers a reload
+    Given the first page has 1 tool and next_cursor "c1"
+    And the Load more fetch returns 422 {"detail": "invalid cursor; reload the page"}
+    When the user clicks "Load more"
+    Then the first tool row is still shown
+    And "invalid cursor; reload the page" and a "Reload" button are shown
+    And there is no "Load more" button
+
   Scenario: a row expands into the detail card
-    Given /api/v1/radar/tools/orca returns a tool with note "agent orchestrator", alias "orca-ai", one maturity history entry, one my-call history entry and 1 sighting with source "hn" and untrusted title "Show HN: Orca"
+    Given /api/v1/radar/tools/orca returns a tool with note "agent orchestrator", alias "orca-ai", maturity history [{at "2026-11-20", from_level "unknown", to_level "hot"}], my-call history [{at "2026-11-21", status "trial", note "try in witt"}] and 1 sighting with source "hn" whose untrusted title is "Show HN: Orca" and snippet "an orchestrator"
     When the user clicks the "Orca" row
-    Then the card shows "agent orchestrator", "orca-ai", the history entries, "hn" and "Show HN: Orca"
+    Then the card shows "agent orchestrator", "orca-ai", "unknown → hot", "trial", "try in witt", "hn", "Show HN: Orca" and "an orchestrator"
     And the card says "radar_mark"
 
-  Scenario: the card shows the 10 newest sightings
-    Given a tool detail with 12 sightings on distinct dates
+  Scenario: sightings keep Radar's order and their own titles
+    Given a tool detail with 12 sightings in Radar's order, several sharing the same seen_at date, each with a distinct source_id and a distinct untrusted title
     When the detail card renders
-    Then exactly 10 sightings are shown, newest first
+    Then exactly the first 10 sightings are shown, in Radar's order
+    And each shown title is in the same item as its own source_id
 
   Scenario: the card when details fail
     Given /api/v1/radar/tools/orca returns 404 {"detail": "no radar tool 'orca'"}
@@ -779,7 +977,7 @@ Feature: Radar page (frontend, vitest + Testing Library, fetch mocked)
       | unavailable  | ConnectError at 127.0.0.1:8730 | isn't responding  |
       | incompatible | HTTP 404 from /v1/health       | doesn't match     |
 
-  Scenario Outline: SecondBrain failing shows the unavailable notice
+  Scenario Outline: SecondBrain failing on the first page shows the unavailable notice
     Given fetch for /api/v1/radar <failure>
     When the Radar page renders
     Then the notice contains "isn't responding"
@@ -795,7 +993,7 @@ Feature: Radar page (frontend, vitest + Testing Library, fetch mocked)
     Then a warning mentions "last run had a failed stage"
 
   Scenario: third-party text is rendered as text, never HTML
-    Given a tool whose name, note, an alias, an untrusted sighting title and an untrusted field each contain "<img src=x onerror=alert(1)>"
+    Given a tool whose name, note, an alias, an untrusted sighting title and an untrusted snippet each contain "<img src=x onerror=alert(1)>"
     When the page and the detail card render
     Then the literal text "<img src=x onerror=alert(1)>" is visible
     And the document contains no img element
@@ -831,10 +1029,11 @@ Feature: Radar line on the morning briefing and navigation
     When it renders
     Then the container is empty
 
-  Scenario: MorningBriefing mounts the line
+  Scenario: MorningBriefing mounts the line after the feed block
     Given /api/v1/briefing returns a briefing with radar_line "Radar: 2 new"
     When MorningBriefing renders
     Then a link to "/radar" with text "Radar: 2 new" is shown
+    And it comes after the feed block in document order
 
   Scenario: Sidebar links to /radar after Feed
     When Sidebar renders
@@ -847,18 +1046,22 @@ Feature: Radar line on the morning briefing and navigation
 ```
 
 ## Properties
-_Covered by exhaustive parametrized tests instead of Hypothesis. Hypothesis isn't on `main`; PR #28
+_Covered by exhaustive parametrized tables instead of Hypothesis. Hypothesis isn't on `main`; PR #28
 adds it, and this branch doesn't couple to that. The input spaces are small and finite:_
 - **The line's numbers sum to its count, and it's None exactly when the count is 0.** Checked
   over every combination of 0–2 items in each of the five lists, with jumps' `to_level` drawn
-  from all five levels plus null: `tests/test_radar_line.py::test_line_counts_sum_to_total`
-  (parametrized).
-- **The client never raises.** Checked for every status in {100, 101, 200, 204, 301, 302, 304,
-  400, 403, 404, 409, 422, 429, 500, 502, 503, 504, 599} × bodies {valid JSON, `{}`, `[]`,
-  `"<html>"`, empty, invalid UTF-8} × each of the four methods, plus each of `ConnectError`,
-  `ReadTimeout`, `RemoteProtocolError` and `ReadError`. Every call returns a `RadarResult` whose
-  state is one of `ok`, `disabled`, `unavailable`, `incompatible` or `stale_cursor`:
-  `tests/test_radar_client.py::test_client_never_raises` (parametrized).
+  from all five levels plus null: `tests/test_radar_line.py::test_line_counts_sum_to_total`.
+- **The client maps every status and body exactly per the table, and never raises.** The matrix
+  covers statuses {100, 101, 200, 204, 301, 302, 304, 400, 403, 404, 409, 422, 429, 500, 502,
+  503, 504, 599}, crossed with bodies {valid model JSON, `{}`, `[]`, `"not json"`, empty, invalid
+  UTF-8}, for each of the four methods.
+  - Each cell asserts the exact state its rule gives. For example: 101 → incompatible; 204 +
+    empty → unavailable; 429 → incompatible; 599 → unavailable; 200 + invalid UTF-8 →
+    unavailable; 200 + `{}` → incompatible.
+  - Each of `ConnectError`, `ReadTimeout`, `RemoteProtocolError`, `ReadError`, `DecodingError`
+    and `TooManyRedirects` asserts `unavailable`.
+  - Tests: `tests/test_radar_client.py::test_client_status_body_matrix_maps_per_table` and
+    `::test_client_request_errors_are_unavailable`.
 - _No state machine:_ the client is stateless request/response, with no retries or sequences.
 
 ## Risks & Open Questions
@@ -867,69 +1070,71 @@ adds it, and this branch doesn't couple to that. The input spaces are small and 
   - From that list, this spec touches only `models.py` (two fields appended to
     `BriefingResponse`, away from PR #28's additions), plus the vitest files, taken
     byte-identical (Design §8).
-  - `MorningBriefing.tsx`, `Sidebar.tsx` and `MobileNav.tsx` aren't in PR #28 (checked with
-    `git diff --stat` on 2026-11-29). If PR #28 changes its vitest files again before merging,
-    re-sync them, or rebase once it lands.
+  - `MorningBriefing.tsx`, `Sidebar.tsx`, `MobileNav.tsx`, `conftest.py` and `dependencies.py`
+    aren't in PR #28 (checked with `git diff --stat` on 2026-11-29). If PR #28 changes its vitest
+    files again before merging, re-sync them, or rebase once it lands.
 - **Spec number.** PR #28 holds spec 009 and `main` doesn't yet, so this spec is 010 to avoid a
   collision.
-- **The brief window trusts Radar's run bookkeeping.** It uses `stages.fetch.last_run_at`.
-  - **Manual runs.** A `radar fetch` run by hand moves the anchor, so a manual run in the
-    afternoon hides that morning's changes from a later brief. That's acceptable: by then I've
-    seen them in the session I ran it from.
-  - **MCP events.** `radar_add`/`radar_alias` produce `new` events between runs. An event after
-    the latest fetch run shows in today's line. An event before the latest fetch run is outside
-    the window: missed by the line, but still in the week view and the digest.
+- **The brief line leans on undocumented Radar facts.**
+  - A stage's `runs` row is written when the stage finishes.
+  - Maturity runs after fetch in `radar daily`.
+  - `sightings` and `untrusted.sightings` are built from one query, so they pair by index.
+
+  None of these is in Radar's v1 schema. If Radar changes any of them, the line may be missing for
+  a day or titles may mismatch. Neither corrupts anything, and the page still works. Worth
+  stating in Radar's README if a Radar spec touches them.
+- **Manual and MCP runs.** A `radar fetch` run by hand moves the fetch anchor without a maturity
+  run after it, so the line hides until the next daily run. `radar_add`/`radar_alias` `new`
+  events between runs show only in "Last 7 days". Both are acceptable.
 - **Radar is young.** It was installed 2026-11-29, and its first `radar daily` run was in
   progress while this spec was drafted.
   - There are 334 notable tools, so the list must stay notable-only (Radar's default) and paged.
-  - Every maturity is null until the maturity stage has run twice (two-run confirmation), so the
-    first days show "unknown" everywhere. That's real, not a bug.
+  - Every maturity is null until the maturity stage has run twice, so the first days show
+    "unknown" everywhere. That's real, not a bug.
   - Radar's 8-weekend keep-or-cut check could stop the service. Then this page reads
     `unavailable` until FEED-6 is removed. Brent chose the full page anyway (2026-11-29).
 - **Schema drift goes unnoticed until the fixture is refreshed.** The contract test checks the
-  models against the committed copy, not against Radar's live file. Runtime validation catches
-  real drift as `incompatible`, so nothing silently breaks. Refreshing the fixture is a manual
-  step whenever Radar's schema changes.
-- **One bad tool row hides the whole list.** Validation is all-or-nothing per response. If Radar
-  ever emits one invalid row, the page goes `incompatible` rather than dropping that row. I chose
+  models against the committed copy. Runtime validation catches real drift as `incompatible`, so
+  nothing silently breaks. Refreshing the fixture is a manual step whenever Radar's schema
+  changes.
+- **One bad tool row hides the whole list.** Validation is all-or-nothing per response. I chose
   this on purpose: a contract break should be loud, not partial.
-- **Brief latency.** In the worst case, a hung Radar adds 3 s to a cold briefing load, once per
-  60-second cache window. That's acceptable for one user.
-- **The digest now notifies on Radar-only days,** once per Radar run. If that turns out noisy,
-  drop the count and keep only the segment. Recorded as an ADR at approval.
+- **Latency.** Against a hung Radar, a cold briefing waits about 3 s, once per 60-second cache
+  window. A slow-trickle server could take longer, because httpx timeouts are per phase. That's
+  acceptable for one user on loopback.
 
 ## Files
 | File | Action | Note |
 |---|---|---|
 | `src/secondbrain/radar/__init__.py` | New | package marker |
-| `src/secondbrain/radar/models.py` | New | v1 mirrors (`RadarHealth`, `RadarStageHealth`, `RadarToolSummary`, `RadarToolDetail`, `RadarSighting`, `RadarChangeItem`, `RadarChanges`, `RadarToolPage`), `Level`/`MyCall`/`Kind`, `RADAR_MIN_SCHEMA_VERSION`, `RadarState`, `RadarResult`, `RadarPageResponse`, `RadarToolResponse` |
-| `src/secondbrain/radar/client.py` | New | `RadarClient` (`health`, `list_tools`, `tool`, `changes_since`), `for_page`/`for_brief`, status-first mapping |
-| `src/secondbrain/radar/contract.py` | New | `check_contract(schema) -> list[str]` used by the contract test |
+| `src/secondbrain/radar/models.py` | New | v1 mirrors (`RadarHealth`, `RadarStageHealth`, `RadarToolSummary`, `RadarToolDetail`, `RadarSighting`, `RadarMaturityEvent`, `RadarCallEvent`, `RadarChangeItem`, `RadarChanges`, `RadarToolPage`), `Level`/`MyCall`/`Kind`, `RADAR_MIN_SCHEMA_VERSION`, `RadarState`, `RadarResult`, `RadarPageResponse`, `RadarToolResponse` |
+| `src/secondbrain/radar/client.py` | New | `RadarClient` (`health`, `list_tools`, `tool`, `changes_since`, context manager), `for_page`/`for_brief`, status-first mapping |
+| `src/secondbrain/radar/contract.py` | New | `check_contract(schema) -> list[str]` |
 | `src/secondbrain/radar/line.py` | New | `make_client`, `radar_summary`, `format_radar_line` |
-| `src/secondbrain/api/radar.py` | New | `GET /api/v1/radar`, `GET /api/v1/radar/tools/{slug}`, `_now()` |
-| `src/secondbrain/api/dependencies.py` | Update | `get_radar_client` |
-| `src/secondbrain/api/briefing.py` | Update | `radar_line`, `radar_changes`; digest segment and count |
+| `src/secondbrain/api/radar.py` | New | routes, `radar_page`/`radar_tool` orchestrators, `_now()` |
+| `src/secondbrain/api/dependencies.py` | Update | `get_radar_client` (yield, closes) |
+| `src/secondbrain/api/briefing.py` | Update | `radar_line`, `radar_changes`; digest segment without count |
 | `src/secondbrain/models.py` | Update | `BriefingResponse.radar_line`, `BriefingResponse.radar_changes` |
 | `src/secondbrain/config.py` | Update | `radar_enabled=False`, `radar_origin` + validator |
 | `src/secondbrain/main.py` | Update | include the Radar router |
 | `.env.example` | Update | `SECONDBRAIN_RADAR_ENABLED`, `SECONDBRAIN_RADAR_ORIGIN` |
-| `tests/conftest.py` | Update | autouse fixture: Radar off in every test |
+| `tests/conftest.py` | Update | autouse fixture: Radar off, settings cache cleared, `make_client` disabled |
 | `tests/fixtures/radar/v1.schema.json` | New | committed copy of Radar's `docs/api/v1.schema.json` |
-| `tests/test_radar_client.py` | New | client scenarios + never-raises table |
+| `tests/test_radar_client.py` | New | client scenarios + status/body matrix |
 | `tests/test_radar_config.py` | New | origin setting scenarios |
 | `tests/test_radar_contract.py` | New | contract scenarios |
 | `tests/test_radar_api.py` | New | proxy route scenarios |
-| `tests/test_radar_line.py` | New | line, window, briefing and digest scenarios + sum table |
-| `frontend/src/lib/radar.ts` | New | Radar types, fetchers, `BriefingRadarFields` |
+| `tests/test_radar_line.py` | New | line, window, briefing, digest and latency-regression scenarios + sum table |
+| `frontend/src/lib/radar.ts` | New | Radar types, own `fetchJSON`, fetchers, `BriefingRadarFields` |
 | `frontend/src/app/(dashboard)/radar/page.tsx` | New | the Radar page |
 | `frontend/src/components/radar/RadarTools.tsx` | New | filters, rows, Load more, detail card |
-| `frontend/src/components/radar/RadarWeek.tsx` | New | "This week" section |
+| `frontend/src/components/radar/RadarWeek.tsx` | New | "Last 7 days" section |
 | `frontend/src/components/radar/RadarStateNotice.tsx` | New | non-ok state notice |
 | `frontend/src/components/radar/RadarLine.tsx` | New | brief line link |
 | `frontend/src/components/radar/Radar.test.tsx` | New | page, week, filters, card, notice and safety scenarios |
 | `frontend/src/components/radar/RadarLine.test.tsx` | New | RadarLine + MorningBriefing mount scenarios |
 | `frontend/src/components/layout/Nav.test.tsx` | New | both navs link to /radar after Feed |
-| `frontend/src/components/briefing/MorningBriefing.tsx` | Update | render `RadarLine` below `FeedBlock` |
+| `frontend/src/components/briefing/MorningBriefing.tsx` | Update | render `RadarLine` after `FeedBlock` |
 | `frontend/src/components/layout/Sidebar.tsx` | Update | `/radar` entry + `NAV_COLORS` |
 | `frontend/src/components/layout/MobileNav.tsx` | Update | `/radar` entry in `moreItems` |
 | `frontend/package.json` | Update | vitest tooling, byte-identical to PR #28 (Design §8) |
