@@ -1,11 +1,38 @@
 """Configuration management using pydantic-settings."""
 
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+
+_LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
+
+
+def validate_radar_origin(value: str) -> str:
+    """Return ``value`` normalised (lower-case, no trailing slash) if it's a loopback http origin.
+
+    Raises ValueError for any other scheme or host, userinfo, a bad port, or a path/query/fragment.
+    The host is compared exactly, so lookalikes such as ``127.0.0.1.evil.com`` are refused.
+    """
+    loopback_error = f"radar_origin must be a loopback http origin, got {value!r}"
+    parts = urlsplit(value.strip())
+    try:
+        port = parts.port
+    except ValueError:
+        raise ValueError(loopback_error) from None
+    if (
+        parts.scheme != "http"
+        or parts.hostname not in _LOOPBACK_HOSTS
+        or parts.username is not None
+        or "@" in parts.netloc
+    ):
+        raise ValueError(loopback_error)
+    if parts.path not in ("", "/") or parts.query or parts.fragment or "?" in value or "#" in value:
+        raise ValueError(f"radar_origin must not have a path, got {value!r}")
+    return f"http://{parts.hostname}" + (f":{port}" if port is not None else "")
 
 
 class Settings(BaseSettings):
@@ -101,6 +128,16 @@ class Settings(BaseSettings):
     feed_page_limit: int = 50  # rows returned by GET /feed
     feed_digest_window_hours: int = 20  # digest counts only refreshes this recent
     feed_min_interval_hours: int = 20  # skip a refresh this soon after the last one
+
+    # Radar (FEED-6, spec 010) — read-only proxy over Radar's local /v1 API. Off by default
+    # so repo cloners aren't affected; the origin must be loopback http (Radar refuses other hosts).
+    radar_enabled: bool = False
+    radar_origin: str = "http://127.0.0.1:8730"
+
+    @field_validator("radar_origin")
+    @classmethod
+    def _loopback_radar_origin(cls, value: str) -> str:
+        return validate_radar_origin(value)
 
 
 def get_settings() -> Settings:

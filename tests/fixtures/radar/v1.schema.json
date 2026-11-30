@@ -1,0 +1,1023 @@
+{
+  "responses": {
+    "Changes": {
+      "$defs": {
+        "ChangeItem": {
+          "properties": {
+            "at": {
+              "format": "date-time",
+              "title": "At",
+              "type": "string"
+            },
+            "from_level": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "hot",
+                    "rising",
+                    "established",
+                    "faded",
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "From Level"
+            },
+            "to_level": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "hot",
+                    "rising",
+                    "established",
+                    "faded",
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "To Level"
+            },
+            "tool": {
+              "$ref": "#/$defs/ToolSummary"
+            }
+          },
+          "required": [
+            "tool",
+            "from_level",
+            "to_level",
+            "at"
+          ],
+          "title": "ChangeItem",
+          "type": "object"
+        },
+        "ToolSummary": {
+          "properties": {
+            "distinct_weeks": {
+              "title": "Distinct Weeks",
+              "type": "integer"
+            },
+            "first_seen_at": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "First Seen At"
+            },
+            "independent_sources": {
+              "title": "Independent Sources",
+              "type": "integer"
+            },
+            "kind": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "tool",
+                    "harness",
+                    "addon",
+                    "library",
+                    "technique",
+                    "talk",
+                    "other"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            },
+            "last_seen_at": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last Seen At"
+            },
+            "maturity": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "hot",
+                    "rising",
+                    "established",
+                    "faded",
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Maturity"
+            },
+            "maturity_since": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Maturity Since"
+            },
+            "my_call": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "assess",
+                    "trial",
+                    "adopt",
+                    "pass"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "My Call"
+            },
+            "my_call_at": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "My Call At"
+            },
+            "name": {
+              "title": "Name",
+              "type": "string"
+            },
+            "notable": {
+              "title": "Notable",
+              "type": "boolean"
+            },
+            "note": {
+              "title": "Note",
+              "type": "string"
+            },
+            "origin": {
+              "enum": [
+                "discovered",
+                "seed",
+                "manual"
+              ],
+              "title": "Origin",
+              "type": "string"
+            },
+            "repo": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Repo"
+            },
+            "slug": {
+              "title": "Slug",
+              "type": "string"
+            },
+            "stars": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Stars"
+            },
+            "stars_delta_7d": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Stars Delta 7D"
+            },
+            "url": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Url"
+            }
+          },
+          "required": [
+            "slug",
+            "name",
+            "kind",
+            "repo",
+            "note",
+            "url",
+            "origin",
+            "notable",
+            "maturity",
+            "maturity_since",
+            "my_call",
+            "my_call_at",
+            "stars",
+            "stars_delta_7d",
+            "independent_sources",
+            "distinct_weeks",
+            "first_seen_at",
+            "last_seen_at"
+          ],
+          "title": "ToolSummary",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "buzz": {
+          "items": {
+            "$ref": "#/$defs/ChangeItem"
+          },
+          "title": "Buzz",
+          "type": "array"
+        },
+        "faded": {
+          "items": {
+            "$ref": "#/$defs/ChangeItem"
+          },
+          "title": "Faded",
+          "type": "array"
+        },
+        "jumps": {
+          "items": {
+            "$ref": "#/$defs/ChangeItem"
+          },
+          "title": "Jumps",
+          "type": "array"
+        },
+        "new": {
+          "items": {
+            "$ref": "#/$defs/ToolSummary"
+          },
+          "title": "New",
+          "type": "array"
+        },
+        "revived": {
+          "items": {
+            "$ref": "#/$defs/ChangeItem"
+          },
+          "title": "Revived",
+          "type": "array"
+        },
+        "since": {
+          "format": "date-time",
+          "title": "Since",
+          "type": "string"
+        },
+        "until": {
+          "format": "date-time",
+          "title": "Until",
+          "type": "string"
+        }
+      },
+      "required": [
+        "since",
+        "until",
+        "new",
+        "jumps",
+        "buzz",
+        "faded",
+        "revived"
+      ],
+      "title": "Changes",
+      "type": "object"
+    },
+    "Digest": {
+      "properties": {
+        "generated_at": {
+          "format": "date-time",
+          "title": "Generated At",
+          "type": "string"
+        },
+        "iso_week": {
+          "title": "Iso Week",
+          "type": "string"
+        },
+        "markdown": {
+          "title": "Markdown",
+          "type": "string"
+        },
+        "sections": {
+          "additionalProperties": true,
+          "title": "Sections",
+          "type": "object"
+        },
+        "since": {
+          "format": "date-time",
+          "title": "Since",
+          "type": "string"
+        },
+        "until": {
+          "format": "date-time",
+          "title": "Until",
+          "type": "string"
+        }
+      },
+      "required": [
+        "iso_week",
+        "since",
+        "until",
+        "generated_at",
+        "markdown",
+        "sections"
+      ],
+      "title": "DigestOut",
+      "type": "object"
+    },
+    "Error": {
+      "properties": {
+        "error": {
+          "title": "Error",
+          "type": "string"
+        }
+      },
+      "required": [
+        "error"
+      ],
+      "title": "ErrorOut",
+      "type": "object"
+    },
+    "Health": {
+      "$defs": {
+        "StageHealth": {
+          "properties": {
+            "last_ok_at": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last Ok At"
+            },
+            "last_run_at": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last Run At"
+            },
+            "last_status": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last Status"
+            }
+          },
+          "required": [
+            "last_ok_at",
+            "last_status",
+            "last_run_at"
+          ],
+          "title": "StageHealth",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "github_token": {
+          "title": "Github Token",
+          "type": "boolean"
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "schema_version": {
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "stages": {
+          "additionalProperties": {
+            "$ref": "#/$defs/StageHealth"
+          },
+          "title": "Stages",
+          "type": "object"
+        }
+      },
+      "required": [
+        "ok",
+        "schema_version",
+        "stages",
+        "github_token"
+      ],
+      "title": "Health",
+      "type": "object"
+    },
+    "ToolDetail": {
+      "$defs": {
+        "SightingOut": {
+          "properties": {
+            "seen_at": {
+              "format": "date",
+              "title": "Seen At",
+              "type": "string"
+            },
+            "signal": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "title": "Signal",
+              "type": "object"
+            },
+            "source_id": {
+              "title": "Source Id",
+              "type": "string"
+            },
+            "trusted": {
+              "title": "Trusted",
+              "type": "boolean"
+            },
+            "url": {
+              "title": "Url",
+              "type": "string"
+            }
+          },
+          "required": [
+            "source_id",
+            "url",
+            "seen_at",
+            "trusted",
+            "signal"
+          ],
+          "title": "SightingOut",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "aliases": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Aliases",
+          "type": "array"
+        },
+        "distinct_weeks": {
+          "title": "Distinct Weeks",
+          "type": "integer"
+        },
+        "facts": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Facts",
+          "type": "object"
+        },
+        "first_seen_at": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "First Seen At"
+        },
+        "independent_sources": {
+          "title": "Independent Sources",
+          "type": "integer"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "enum": [
+                "tool",
+                "harness",
+                "addon",
+                "library",
+                "technique",
+                "talk",
+                "other"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Kind"
+        },
+        "last_seen_at": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Last Seen At"
+        },
+        "maturity": {
+          "anyOf": [
+            {
+              "enum": [
+                "hot",
+                "rising",
+                "established",
+                "faded",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Maturity"
+        },
+        "maturity_history": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Maturity History",
+          "type": "array"
+        },
+        "maturity_since": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Maturity Since"
+        },
+        "my_call": {
+          "anyOf": [
+            {
+              "enum": [
+                "assess",
+                "trial",
+                "adopt",
+                "pass"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "My Call"
+        },
+        "my_call_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "My Call At"
+        },
+        "my_call_history": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "My Call History",
+          "type": "array"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "notable": {
+          "title": "Notable",
+          "type": "boolean"
+        },
+        "note": {
+          "title": "Note",
+          "type": "string"
+        },
+        "origin": {
+          "enum": [
+            "discovered",
+            "seed",
+            "manual"
+          ],
+          "title": "Origin",
+          "type": "string"
+        },
+        "repo": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Repo"
+        },
+        "sightings": {
+          "items": {
+            "$ref": "#/$defs/SightingOut"
+          },
+          "title": "Sightings",
+          "type": "array"
+        },
+        "sightings_total": {
+          "title": "Sightings Total",
+          "type": "integer"
+        },
+        "slug": {
+          "title": "Slug",
+          "type": "string"
+        },
+        "stars": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Stars"
+        },
+        "stars_delta_7d": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Stars Delta 7D"
+        },
+        "untrusted": {
+          "additionalProperties": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "title": "Untrusted",
+          "type": "object"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Url"
+        }
+      },
+      "required": [
+        "slug",
+        "name",
+        "kind",
+        "repo",
+        "note",
+        "url",
+        "origin",
+        "notable",
+        "maturity",
+        "maturity_since",
+        "my_call",
+        "my_call_at",
+        "stars",
+        "stars_delta_7d",
+        "independent_sources",
+        "distinct_weeks",
+        "first_seen_at",
+        "last_seen_at",
+        "aliases",
+        "facts",
+        "maturity_history",
+        "my_call_history",
+        "sightings",
+        "sightings_total",
+        "untrusted"
+      ],
+      "title": "ToolDetail",
+      "type": "object"
+    },
+    "ToolPage": {
+      "$defs": {
+        "ToolSummary": {
+          "properties": {
+            "distinct_weeks": {
+              "title": "Distinct Weeks",
+              "type": "integer"
+            },
+            "first_seen_at": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "First Seen At"
+            },
+            "independent_sources": {
+              "title": "Independent Sources",
+              "type": "integer"
+            },
+            "kind": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "tool",
+                    "harness",
+                    "addon",
+                    "library",
+                    "technique",
+                    "talk",
+                    "other"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            },
+            "last_seen_at": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last Seen At"
+            },
+            "maturity": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "hot",
+                    "rising",
+                    "established",
+                    "faded",
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Maturity"
+            },
+            "maturity_since": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Maturity Since"
+            },
+            "my_call": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "assess",
+                    "trial",
+                    "adopt",
+                    "pass"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "My Call"
+            },
+            "my_call_at": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "My Call At"
+            },
+            "name": {
+              "title": "Name",
+              "type": "string"
+            },
+            "notable": {
+              "title": "Notable",
+              "type": "boolean"
+            },
+            "note": {
+              "title": "Note",
+              "type": "string"
+            },
+            "origin": {
+              "enum": [
+                "discovered",
+                "seed",
+                "manual"
+              ],
+              "title": "Origin",
+              "type": "string"
+            },
+            "repo": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Repo"
+            },
+            "slug": {
+              "title": "Slug",
+              "type": "string"
+            },
+            "stars": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Stars"
+            },
+            "stars_delta_7d": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Stars Delta 7D"
+            },
+            "url": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Url"
+            }
+          },
+          "required": [
+            "slug",
+            "name",
+            "kind",
+            "repo",
+            "note",
+            "url",
+            "origin",
+            "notable",
+            "maturity",
+            "maturity_since",
+            "my_call",
+            "my_call_at",
+            "stars",
+            "stars_delta_7d",
+            "independent_sources",
+            "distinct_weeks",
+            "first_seen_at",
+            "last_seen_at"
+          ],
+          "title": "ToolSummary",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "next_cursor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Next Cursor"
+        },
+        "tools": {
+          "items": {
+            "$ref": "#/$defs/ToolSummary"
+          },
+          "title": "Tools",
+          "type": "array"
+        }
+      },
+      "required": [
+        "tools",
+        "next_cursor"
+      ],
+      "title": "ToolPage",
+      "type": "object"
+    }
+  },
+  "schema_version": 1,
+  "version": "v1"
+}

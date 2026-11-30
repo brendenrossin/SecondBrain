@@ -167,6 +167,8 @@ class BriefingResponse(BaseModel):
     today_events: list["EventResponse"]
     total_open: int
     feed_counts: dict[str, int] = {}  # {"ai": 5, "sports": 3}; empty when feed off or unsummarized
+    radar_line: str | None = None  # spec 010: latest complete Radar run, e.g. "Radar: 2 new"
+    radar_changes: int = 0  # changes behind radar_line; never counted toward the push digest
 
 
 class DigestResponse(BaseModel):

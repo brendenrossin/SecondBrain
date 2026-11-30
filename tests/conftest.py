@@ -12,11 +12,27 @@ from fastapi.testclient import TestClient
 
 from secondbrain.api.dependencies import get_settings
 from secondbrain.main import app
+from secondbrain.radar import line
+from secondbrain.radar.client import RadarClient
 
 
 @pytest.fixture
 def client():
     return TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _radar_off(monkeypatch):
+    """Spec 010: no test ever reaches a live Radar, whatever the repo .env says.
+
+    Forces SECONDBRAIN_RADAR_ENABLED=false, rebuilds the cached settings around each test, and
+    makes the briefing's Radar client a disabled one. Radar tests re-patch what they need.
+    """
+    monkeypatch.setenv("SECONDBRAIN_RADAR_ENABLED", "false")
+    get_settings.cache_clear()
+    monkeypatch.setattr(line, "make_client", lambda s: RadarClient.for_brief(s, enabled=False))
+    yield
+    get_settings.cache_clear()
 
 
 @contextmanager

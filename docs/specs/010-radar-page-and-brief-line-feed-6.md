@@ -1123,6 +1123,7 @@ adds it, and this branch doesn't couple to that. The input spaces are small and 
 | `.env.example` | Update | `SECONDBRAIN_RADAR_ENABLED`, `SECONDBRAIN_RADAR_ORIGIN` |
 | `tests/conftest.py` | Update | autouse fixture: Radar off, settings cache cleared, `make_client` disabled |
 | `tests/fixtures/radar/v1.schema.json` | New | committed copy of Radar's `docs/api/v1.schema.json` |
+| `tests/radar_fakes.py` | New | recording fake Radar on `httpx.MockTransport` + v1 payload builders |
 | `tests/test_radar_client.py` | New | client scenarios + status/body matrix |
 | `tests/test_radar_config.py` | New | origin setting scenarios |
 | `tests/test_radar_contract.py` | New | contract scenarios |
@@ -1145,6 +1146,8 @@ adds it, and this branch doesn't couple to that. The input spaces are small and 
 | `frontend/vitest.config.ts` | New | byte-identical to PR #28 (Design §8) |
 | `docs/ROADMAP.md` | Update | FEED-6 status; solo/work tags note |
 
+Build base: 7668f6236ddbd39424f9b4172ce9cfd56204c68b
+
 ## Implementation Plan
 > **Status:** Approved — ready to execute.
 >
@@ -1159,11 +1162,11 @@ adds it, and this branch doesn't couple to that. The input spaces are small and 
 > - Run code-simplifier before each phase commit.
 
 ### Phase 1 — Settings and test isolation
-- [ ] 1.1 Add `radar_enabled=False`, `radar_origin` and the loopback validator to `config.py`;
+- [x] 1.1 Add `radar_enabled=False`, `radar_origin` and the loopback validator to `config.py`;
   add both variables to `.env.example`. Tests: every origin scenario in `tests/test_radar_config.py`.
   — files: `src/secondbrain/config.py`, `.env.example`, `tests/test_radar_config.py`
   — done when: `uv run python -m pytest tests/test_radar_config.py -q` passes.
-- [ ] 1.2 Add the autouse conftest fixture (setenv false, `get_settings.cache_clear()` before and
+- [x] 1.2 Add the autouse conftest fixture (setenv false, `get_settings.cache_clear()` before and
   after, `make_client` patched to a disabled client; the patch target is created in 2.4, so guard
   it with `raising=False` until then). Add "the test environment never enables Radar".
   — files: `tests/conftest.py`, `tests/test_radar_config.py`
@@ -1171,29 +1174,29 @@ adds it, and this branch doesn't couple to that. The input spaces are small and 
   as main plus the new tests.
 
 ### Phase 2 — Radar models, client and contract
-- [ ] 2.1 Copy Radar's `docs/api/v1.schema.json` to `tests/fixtures/radar/`. Add `radar/models.py`
+- [x] 2.1 Copy Radar's `docs/api/v1.schema.json` to `tests/fixtures/radar/`. Add `radar/models.py`
   with the v1 mirrors, loose history and untrusted models, `RadarState`, `RadarResult`, and the
   response models.
   — files: `src/secondbrain/radar/__init__.py`, `src/secondbrain/radar/models.py`,
   `tests/fixtures/radar/v1.schema.json`
   — done when: `uv run python -c "import secondbrain.radar.models"` succeeds and ruff is clean.
-- [ ] 2.2 Add `radar/contract.py: check_contract` plus every contract scenario.
+- [x] 2.2 Add `radar/contract.py: check_contract` plus every contract scenario.
   — files: `src/secondbrain/radar/contract.py`, `tests/test_radar_contract.py`
   — done when: `uv run python -m pytest tests/test_radar_contract.py -q` passes, and the drift
   cases fail when the check is stubbed to `return []`.
-- [ ] 2.3 Add `radar/client.py`: `RadarClient`, the status-first mapping, `for_page`/`for_brief`
+- [x] 2.3 Add `radar/client.py`: `RadarClient`, the status-first mapping, `for_page`/`for_brief`
   and the context manager. Write the client scenarios first, plus the status/body matrix and the
   request-error table.
   — files: `src/secondbrain/radar/client.py`, `tests/test_radar_client.py`
   — done when: `uv run python -m pytest tests/test_radar_client.py -q` passes.
 
 ### Phase 3 — Brief line, briefing and digest
-- [ ] 3.1 Add `radar/line.py`: `format_radar_line` with the sum table and segment scenarios, then
+- [x] 3.1 Add `radar/line.py`: `format_radar_line` with the sum table and segment scenarios, then
   `make_client` and `radar_summary` with the complete-run, freshness, missing-stage, since,
   logging and never-raises scenarios.
   — files: `src/secondbrain/radar/line.py`, `tests/test_radar_line.py`
   — done when: `uv run python -m pytest tests/test_radar_line.py -q` passes.
-- [ ] 3.2 Wire it in:
+- [x] 3.2 Wire it in:
   - `BriefingResponse.radar_line` and `radar_changes`;
   - `_build_briefing` calls `radar_summary`;
   - `_build_digest` adds the segment without changing count.
@@ -1204,13 +1207,13 @@ adds it, and this branch doesn't couple to that. The input spaces are small and 
   passes.
 
 ### Phase 4 — Proxy routes
-- [ ] 4.1 Add the `get_radar_client` yield dependency, and `api/radar.py` with the
+- [x] 4.1 Add the `get_radar_client` yield dependency, and `api/radar.py` with the
   `radar_page`/`radar_tool` orchestrators, both routes, `_now()` and the slug check. Register the
   router in `main.py`. Add every route scenario.
   — files: `src/secondbrain/api/dependencies.py`, `src/secondbrain/api/radar.py`,
   `src/secondbrain/main.py`, `tests/test_radar_api.py`
   — done when: `uv run python -m pytest tests/test_radar_api.py -q` passes.
-- [ ] 4.2 Run the backend phase gate: `uv run ruff check .`, `uv run mypy src`, then the full
+- [x] 4.2 Run the backend phase gate: `uv run ruff check .`, `uv run mypy src`, then the full
   `uv run python -m pytest -q`. Simplify, then commit phases 1–4.
   — done when: all three are clean and green, with the summary pasted.
 

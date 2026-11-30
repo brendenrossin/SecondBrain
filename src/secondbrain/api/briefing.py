@@ -19,6 +19,7 @@ from secondbrain.models import (
     DigestResponse,
     EventResponse,
 )
+from secondbrain.radar.line import radar_summary
 from secondbrain.scripts.event_parser import get_events_in_range
 from secondbrain.scripts.task_aggregator import (
     AggregatedTask,
@@ -134,6 +135,9 @@ def _build_briefing(settings: Settings) -> BriefingResponse:
         for e in raw_events
     ]
 
+    # Radar (spec 010): never raises; (None, 0) whenever Radar is off, down or mid-run.
+    radar_line, radar_changes = radar_summary(settings, datetime.now(UTC))
+
     result = BriefingResponse(
         today=today_str,
         today_display=today_display,
@@ -145,6 +149,8 @@ def _build_briefing(settings: Settings) -> BriefingResponse:
         today_events=today_events,
         total_open=len(open_tasks),
         feed_counts=_feed_counts(settings),
+        radar_line=radar_line,
+        radar_changes=radar_changes,
     )
 
     _cache["data"] = result
@@ -196,6 +202,9 @@ def _build_digest(briefing: BriefingResponse) -> DigestResponse:
     other = sum(c for t, c in briefing.feed_counts.items() if t not in ("ai", "sports"))
     if other:
         segments.append(f"{other} more")
+    # Radar rides along as a segment only: it never raises count, so it can't trigger a push.
+    if briefing.radar_changes:
+        segments.append(f"{briefing.radar_changes} on Radar")
 
     return DigestResponse(title=title, body=" · ".join(segments), count=count)
 
