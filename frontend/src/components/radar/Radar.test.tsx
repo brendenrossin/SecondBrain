@@ -74,14 +74,14 @@ function detail(over: Partial<RadarToolDetail> = {}): RadarToolDetail {
 // --- fetch stub: routes by URL, records every call ---------------------------------------------
 
 type Reply = { status?: number; body: unknown } | Error;
-let routes: ((url: string) => Reply | undefined)[] = [];
+let routes: ((url: string) => Reply | Promise<Reply> | undefined)[] = [];
 const calls: string[] = [];
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
 
-function onPage(fn: (url: string) => Reply | undefined) {
+function onPage(fn: (url: string) => Reply | Promise<Reply> | undefined) {
   routes.push((url) => (url.startsWith("/api/v1/radar?") || url === "/api/v1/radar" ? fn(url) : undefined));
 }
 
@@ -97,7 +97,7 @@ beforeEach(() => {
     vi.fn(async (input: string) => {
       calls.push(input);
       for (const route of [...routes].reverse()) {
-        const reply = route(input);
+        const reply = await route(input);
         if (reply instanceof Error) throw reply;
         if (reply) return json(reply.status ?? 200, reply.body);
       }
@@ -321,6 +321,56 @@ describe("Radar page", () => {
   it("warns when Radar's last run had a failed stage", async () => {
     await renderPage(page({ health_ok: false }));
     expect(screen.getByText(/last run had a failed stage/)).toBeTruthy();
+  });
+});
+
+describe("Radar page request races (code review)", () => {
+  function deferred() {
+    let resolve!: (r: Reply) => void;
+    const promise = new Promise<Reply>((r) => (resolve = r));
+    return { promise, resolve };
+  }
+
+  it("drops a slower response for filters that are no longer selected", async () => {
+    const slowHot = deferred();
+    onPage((url) => {
+      if (url.includes("maturity=hot")) return slowHot.promise;
+      if (url.includes("maturity=rising")) return { body: page({ tools: [tool({ slug: "r", name: "Riser" })] }) };
+      return { body: page() };
+    });
+    render(<RadarPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "hot", pressed: false }));
+    fireEvent.click(screen.getByRole("button", { name: "rising" }));
+    await screen.findByRole("button", { name: /Riser/ });
+    slowHot.resolve({ body: page({ tools: [tool({ slug: "h", name: "Stale" })] }) });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByRole("button", { name: /Stale/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Riser/ })).toBeTruthy();
+  });
+
+  it("sends Load more once while a page is in flight", async () => {
+    const slowMore = deferred();
+    onPage((url) => (url.includes("cursor=c1") ? slowMore.promise : { body: page({ next_cursor: "c1" }) }));
+    render(<RadarPage />);
+    const more = await screen.findByRole("button", { name: "Load more" });
+    fireEvent.click(more);
+    fireEvent.click(more);
+    slowMore.resolve({ body: page({ tools: [tool({ slug: "two", name: "Second" })], week: null, next_cursor: null }) });
+    await screen.findByRole("button", { name: /Second/ });
+    expect(calls.filter((u) => u.includes("cursor=c1"))).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: /Second/ })).toHaveLength(1);
+  });
+
+  it("explains a Radar failure on a follow-up page", async () => {
+    onPage((url) =>
+      url.includes("cursor=c1")
+        ? { body: page({ state: "unavailable", detail: "ConnectError at 127.0.0.1:8730", tools: [], week: null }) }
+        : { body: page({ next_cursor: "c1" }) }
+    );
+    render(<RadarPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("ConnectError at 127.0.0.1:8730")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Orca/ })).toBeTruthy();
   });
 });
 

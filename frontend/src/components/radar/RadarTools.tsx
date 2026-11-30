@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import {
   RADAR_CALLS,
@@ -203,8 +203,13 @@ export function RadarTools(): React.JSX.Element {
   const [tools, setTools] = useState<RadarTool[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [moreError, setMoreError] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  // Bumped on every first-page load: a response from an older filter set is dropped, so rows,
+  // cursor and notice always match the current filters (code review, spec 010).
+  const generation = useRef(0);
 
   const loadFirst = useCallback(async (f: RadarFilters) => {
+    const gen = ++generation.current;
     function showUnavailable(detail: string): void {
       setPage({ state: "unavailable", detail, healthOk: null, week: null, weekDetail: null });
       setTools([]);
@@ -212,8 +217,10 @@ export function RadarTools(): React.JSX.Element {
     }
 
     setMoreError(null);
+    setLoadingMore(false);
     try {
       const res = await getRadarPage(f);
+      if (gen !== generation.current) return;
       if (!res.ok) {
         showUnavailable(res.detail);
         return;
@@ -223,7 +230,7 @@ export function RadarTools(): React.JSX.Element {
       setTools(b.tools);
       setCursor(b.next_cursor);
     } catch (e: unknown) {
-      showUnavailable(String(e));
+      if (gen === generation.current) showUnavailable(String(e));
     }
   }, []);
 
@@ -232,22 +239,29 @@ export function RadarTools(): React.JSX.Element {
   }, [filters, loadFirst]);
 
   async function loadMore(): Promise<void> {
-    if (!cursor) return;
+    if (!cursor || loadingMore) return;
+    const gen = generation.current;
     function stopLoadingMore(detail: string): void {
       setMoreError(detail);
       setCursor(null);
     }
 
+    setLoadingMore(true);
     try {
       const res = await getRadarPage(filters, cursor);
+      if (gen !== generation.current) return; // the filters changed while this page was loading
       if (!res.ok) {
         stopLoadingMore(res.detail);
-        return;
+      } else if (res.body.state !== "ok") {
+        stopLoadingMore(res.body.detail ?? `Radar is ${res.body.state}`);
+      } else {
+        setTools((prev) => [...prev, ...res.body.tools]);
+        setCursor(res.body.next_cursor);
       }
-      setTools((prev) => [...prev, ...res.body.tools]);
-      setCursor(res.body.next_cursor);
     } catch (e: unknown) {
-      stopLoadingMore(String(e));
+      if (gen === generation.current) stopLoadingMore(String(e));
+    } finally {
+      if (gen === generation.current) setLoadingMore(false);
     }
   }
 
@@ -324,7 +338,12 @@ export function RadarTools(): React.JSX.Element {
             </ul>
           )}
           {cursor && (
-            <button type="button" onClick={() => void loadMore()} className="w-full text-[12px] text-accent py-2">
+            <button
+              type="button"
+              onClick={() => void loadMore()}
+              disabled={loadingMore}
+              className="w-full text-[12px] text-accent py-2 disabled:opacity-50"
+            >
               Load more
             </button>
           )}
