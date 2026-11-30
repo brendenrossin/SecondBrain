@@ -408,7 +408,7 @@ class TestFetchLimits:
         fetch_content("https://example.com/post")
         assert net.sent_headers[0]["Accept-Encoding"] == "gzip, deflate"
 
-    @pytest.mark.parametrize("encoding", ["br", "zstd", "gzip, br"])
+    @pytest.mark.parametrize("encoding", ["br", "zstd", "gzip, br", "gzip, gzip", "deflate, gzip"])
     def test_an_unbounded_encoding_is_refused_unread(self, net: FakeNet, encoding: str) -> None:
         net.raw["https://example.com/bomb"] = ({"content-encoding": encoding}, b"\x00" * 64)
         with pytest.raises(ValueError, match="Refused Content-Encoding"):

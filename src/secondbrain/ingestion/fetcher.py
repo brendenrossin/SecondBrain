@@ -175,11 +175,13 @@ def _read_capped(response: httpx.Response, max_bytes: int, deadline: float) -> h
     server dripping its *headers* is bounded only by the per-read FETCH_TIMEOUT (an
     accepted limit, spec 009).
     """
-    encodings = {e.strip().lower() for e in response.headers.get("content-encoding", "").split(",")}
-    if not encodings <= _ALLOWED_ENCODINGS:
+    # A list, not a set: stacked layers ("gzip, gzip") each multiply the expansion.
+    tokens = [e.strip().lower() for e in response.headers.get("content-encoding", "").split(",")]
+    layers = [e for e in tokens if e not in ("", "identity")]
+    if not set(tokens) <= _ALLOWED_ENCODINGS or len(layers) > 1:
         raise ValueError(
             f"Refused Content-Encoding {response.headers['content-encoding']!r} "
-            "(only gzip/deflate are accepted)"
+            "(only a single gzip/deflate layer is accepted)"
         )
     declared = response.headers.get("content-length")
     if declared is not None and declared.isdigit() and int(declared) > max_bytes:
