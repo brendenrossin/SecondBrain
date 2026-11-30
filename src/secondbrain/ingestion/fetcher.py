@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
+import socket
 import tempfile
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -15,6 +17,7 @@ MAX_HTML_BYTES = 5 * 1024 * 1024  # 5 MB
 MAX_PDF_BYTES = 10 * 1024 * 1024  # 10 MB
 FETCH_TIMEOUT = 30.0
 YOUTUBE_TIMEOUT = 60.0
+MAX_REDIRECTS = 5
 
 _USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -44,6 +47,62 @@ class FetchedContent:
     @property
     def char_count(self) -> int:
         return len(self.raw_text)
+
+
+class BlockedURLError(ValueError):
+    """The URL's host resolves to a non-public address (SSRF guard, spec 009)."""
+
+
+def _is_public(address: str) -> bool:
+    ip = ipaddress.ip_address(address.split("%", 1)[0])  # drop an IPv6 scope id
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_global
+
+
+def check_public_url(url: str) -> None:
+    """Refuse a URL unless it is http(s) and every address its host resolves to is public.
+
+    Loopback, private, link-local, CGNAT (including the tailnet), reserved and multicast
+    addresses are all non-global. DNS rebinding between this check and the connect is an
+    accepted gap (spec 009).
+
+    Raises:
+        BlockedURLError: If any resolved address is not public.
+        ValueError: If the URL is not http(s) or the host cannot be resolved.
+    """
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"Only HTTP/HTTPS URLs are supported: {url!r}")
+    host = parsed.hostname
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (socket.gaierror, UnicodeError) as exc:
+        raise ValueError(f"cannot resolve host {host!r}") from exc
+    addresses = {str(info[4][0]) for info in infos}
+    if not addresses:
+        raise ValueError(f"cannot resolve host {host!r}")
+    for address in sorted(addresses):
+        if not _is_public(address):
+            raise BlockedURLError(f"blocked: non-public address {address} for host {host!r}")
+
+
+def _safe_get(url: str, *, timeout: float) -> httpx.Response:
+    """GET with redirects followed by hand, checking every hop with check_public_url."""
+    current = url
+    for _ in range(MAX_REDIRECTS + 1):
+        check_public_url(current)
+        response = httpx.get(
+            current,
+            follow_redirects=False,
+            timeout=timeout,
+            headers={"User-Agent": _USER_AGENT},
+        )
+        if not response.is_redirect:
+            return response
+        current = str(response.url.join(response.headers["location"]))
+    raise ValueError(f"too many redirects (more than {MAX_REDIRECTS}) fetching {url!r}")
 
 
 def detect_content_type(url: str) -> ContentType:
@@ -94,12 +153,7 @@ def fetch_web_article(url: str) -> FetchedContent:
     from markdownify import markdownify
     from readability import Document
 
-    response = httpx.get(
-        url,
-        follow_redirects=True,
-        timeout=FETCH_TIMEOUT,
-        headers={"User-Agent": _USER_AGENT},
-    )
+    response = _safe_get(url, timeout=FETCH_TIMEOUT)
     response.raise_for_status()
 
     if len(response.content) > MAX_HTML_BYTES:
@@ -216,15 +270,11 @@ def fetch_youtube_transcript(url: str) -> FetchedContent:
 
     if subtitle_url:
         try:
-            vtt_response = httpx.get(
-                subtitle_url,
-                timeout=FETCH_TIMEOUT,
-                headers={"User-Agent": _USER_AGENT},
-            )
+            vtt_response = _safe_get(subtitle_url, timeout=FETCH_TIMEOUT)
             vtt_response.raise_for_status()
             raw_text = _parse_vtt(vtt_response.text)
-        except httpx.HTTPError:
-            pass  # Fall through to description
+        except (httpx.HTTPError, ValueError):
+            pass  # Blocked, unresolvable or failed: fall through to description
 
     if not raw_text and description:
         raw_text = description
@@ -251,12 +301,7 @@ def fetch_pdf(url: str) -> FetchedContent:
     """
     import pymupdf4llm  # type: ignore[import-untyped]
 
-    response = httpx.get(
-        url,
-        follow_redirects=True,
-        timeout=FETCH_TIMEOUT,
-        headers={"User-Agent": _USER_AGENT},
-    )
+    response = _safe_get(url, timeout=FETCH_TIMEOUT)
     response.raise_for_status()
 
     if len(response.content) > MAX_PDF_BYTES:

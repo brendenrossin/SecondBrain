@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import socket
+
+import httpx
 import pytest
 
+from secondbrain.ingestion import fetcher
 from secondbrain.ingestion.fetcher import (
+    MAX_REDIRECTS,
+    BlockedURLError,
     ContentType,
     FetchedContent,
+    check_public_url,
     detect_content_type,
+    fetch_content,
 )
 
 
@@ -100,3 +108,161 @@ class TestFetchedContent:
             metadata={},
         )
         assert content.metadata == {}
+
+
+# ---------------------------------------------------------------------------
+# SSRF guard (spec 009)
+# ---------------------------------------------------------------------------
+
+_PUBLIC = "93.184.215.14"
+_HTML = b"<html><head><title>Post</title></head><body><article><p>Hello world.</p></article></body></html>"
+
+
+def _addrinfo(address: str) -> tuple:
+    family = socket.AF_INET6 if ":" in address else socket.AF_INET
+    sockaddr = (address, 443, 0, 0) if family == socket.AF_INET6 else (address, 443)
+    return (family, socket.SOCK_STREAM, 6, "", sockaddr)
+
+
+class FakeNet:
+    """A fake resolver plus a fake httpx.get that records every request."""
+
+    def __init__(self, dns: dict[str, list[str]], routes: dict[str, httpx.Response]) -> None:
+        self.dns = dns
+        self.routes = routes
+        self.requests: list[tuple[str, bool]] = []
+
+    def getaddrinfo(self, host: str, _port: int, *_args: object, **_kwargs: object) -> list[tuple]:
+        if host not in self.dns:
+            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+        return [_addrinfo(a) for a in self.dns[host]]
+
+    def get(self, url: str, *, follow_redirects: bool = False, **_kwargs: object) -> httpx.Response:
+        self.requests.append((url, follow_redirects))
+        template = self.routes[url]
+        return httpx.Response(
+            template.status_code,
+            headers=template.headers,
+            content=template.content,
+            request=httpx.Request("GET", url),
+        )
+
+
+@pytest.fixture
+def net(monkeypatch: pytest.MonkeyPatch) -> FakeNet:
+    fake = FakeNet({"example.com": [_PUBLIC]}, {})
+    monkeypatch.setattr(fetcher.socket, "getaddrinfo", fake.getaddrinfo)
+    monkeypatch.setattr(fetcher.httpx, "get", fake.get)
+    return fake
+
+
+def _redirect(status: int, location: str) -> httpx.Response:
+    return httpx.Response(status, headers={"location": location})
+
+
+class TestSSRFGuard:
+    def test_public_url_fetched_once_without_auto_redirects(self, net: FakeNet) -> None:
+        net.routes["https://example.com/post"] = httpx.Response(200, content=_HTML)
+        result = fetch_content("https://example.com/post")
+        assert "Hello world." in result.raw_text
+        assert net.requests == [("https://example.com/post", False)]
+
+    @pytest.mark.parametrize(
+        "address",
+        [
+            "127.0.0.1",
+            "10.0.0.5",
+            "192.168.1.10",
+            "169.254.169.254",
+            "100.100.100.100",
+            "::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+        ],
+    )
+    def test_non_public_host_refused_before_any_request(self, net: FakeNet, address: str) -> None:
+        net.dns["internal.test"] = [address]
+        with pytest.raises(BlockedURLError, match=r"^blocked: non-public address"):
+            fetch_content("https://internal.test/page")
+        assert net.requests == []
+
+    def test_one_private_address_among_several_is_enough(self, net: FakeNet) -> None:
+        net.dns["mixed.test"] = [_PUBLIC, "10.0.0.5"]
+        with pytest.raises(BlockedURLError):
+            fetch_content("https://mixed.test/page")
+        assert net.requests == []
+
+    def test_literal_ip_url_checked(self, net: FakeNet) -> None:
+        net.dns["127.0.0.1"] = ["127.0.0.1"]
+        with pytest.raises(BlockedURLError):
+            check_public_url("http://127.0.0.1:8000/api/v1/health")
+
+    def test_redirect_to_non_public_host_refused(self, net: FakeNet) -> None:
+        net.dns["127.0.0.1"] = ["127.0.0.1"]
+        net.routes["https://example.com/go"] = _redirect(302, "http://127.0.0.1:8000/api/v1/health")
+        with pytest.raises(BlockedURLError):
+            fetch_content("https://example.com/go")
+        assert net.requests == [("https://example.com/go", False)]
+
+    def test_public_relative_redirect_followed_by_hand(self, net: FakeNet) -> None:
+        net.routes["https://example.com/start"] = _redirect(301, "/final")
+        net.routes["https://example.com/final"] = httpx.Response(200, content=_HTML)
+        result = fetch_content("https://example.com/start")
+        assert result.metadata["final_url"] == "https://example.com/final"
+        assert [u for u, _ in net.requests] == [
+            "https://example.com/start",
+            "https://example.com/final",
+        ]
+
+    def test_redirect_loop_stops(self, net: FakeNet) -> None:
+        net.routes["https://example.com/loop"] = _redirect(302, "https://example.com/loop")
+        with pytest.raises(ValueError, match="too many redirects"):
+            fetch_content("https://example.com/loop")
+        assert len(net.requests) == MAX_REDIRECTS + 1
+
+    def test_redirect_to_file_scheme_refused(self, net: FakeNet) -> None:
+        net.routes["https://example.com/f"] = _redirect(302, "file:///etc/passwd")
+        with pytest.raises(ValueError, match="Only HTTP/HTTPS"):
+            fetch_content("https://example.com/f")
+        assert len(net.requests) == 1
+
+    def test_unresolvable_host(self, net: FakeNet) -> None:
+        with pytest.raises(ValueError, match="cannot resolve"):
+            fetch_content("https://nowhere.invalid/x")
+        assert net.requests == []
+
+    def test_pdf_goes_through_guard(self, net: FakeNet) -> None:
+        net.dns["files.test"] = ["127.0.0.1"]
+        with pytest.raises(BlockedURLError):
+            fetch_content("https://files.test/paper.pdf")
+        assert net.requests == []
+
+    def test_youtube_subtitle_goes_through_guard(
+        self, net: FakeNet, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import yt_dlp  # type: ignore[import-untyped]
+
+        info = {
+            "title": "Video",
+            "description": "fallback description",
+            "subtitles": {"en": [{"ext": "vtt", "url": "http://subs.test/s.vtt"}]},
+        }
+
+        class FakeYDL:
+            def __init__(self, _opts: object) -> None:
+                pass
+
+            def __enter__(self) -> FakeYDL:
+                return self
+
+            def __exit__(self, *_exc: object) -> None:
+                return None
+
+            def extract_info(self, _url: str, download: bool = False) -> dict:  # noqa: ARG002 - yt-dlp's keyword
+                return info
+
+        monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
+        net.dns["subs.test"] = ["127.0.0.1"]
+        result = fetch_content("https://www.youtube.com/watch?v=abc")
+        assert net.requests == []
+        assert result.raw_text == "fallback description"

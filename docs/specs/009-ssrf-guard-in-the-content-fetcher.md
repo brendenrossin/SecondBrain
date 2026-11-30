@@ -121,14 +121,14 @@ Feature: The content fetcher only talks to public addresses
 ```
 
 ## Implementation Plan
-- [ ] 1.1 Add `BlockedURLError`, `check_public_url(url)` and `_safe_get(url, *, timeout)` to
+- [x] 1.1 Add `BlockedURLError`, `check_public_url(url)` and `_safe_get(url, *, timeout)` to
   `fetcher.py`; route `fetch_web_article`, `fetch_pdf` and the subtitle fetch through `_safe_get`.
   Done signal: `uv run python -m pytest tests/test_fetcher.py -q` green with the new guard tests.
-- [ ] 1.2 Pipeline test: a fetcher raising `BlockedURLError` leaves the job FAILED with that message.
+- [x] 1.2 Pipeline test: a fetcher raising `BlockedURLError` leaves the job FAILED with that message.
   Done signal: `uv run python -m pytest tests/test_ingestion_pipeline.py -q` green.
-- [ ] 1.3 Full checks. Done signal: `uv run python -m pytest -q`, `uv run ruff check src tests`,
+- [x] 1.3 Full checks. Done signal: `uv run python -m pytest -q`, `uv run ruff check src tests`,
   `uv run ruff format --check src tests`, `uv run mypy src` all clean.
-- [ ] R.1 Restart the API on the branch. Done signal: `/health` returns ok.
+- [x] R.1 Restart the API on the branch. Done signal: `/health` returns ok.
 
 ## Files
 | File | Action | Note |
@@ -136,3 +136,5 @@ Feature: The content fetcher only talks to public addresses
 | `src/secondbrain/ingestion/fetcher.py` | Update | `BlockedURLError`, `check_public_url`, `_safe_get`; three call sites use it |
 | `tests/test_fetcher.py` | Update | guard, redirect, PDF and subtitle scenarios with a fake resolver and fake `httpx.get` |
 | `tests/test_ingestion_pipeline.py` | Update | blocked fetch → FAILED job with the message |
+
+Build base: 7b17fa7cfb819eb867efc37288044182afa93bbe
