@@ -176,56 +176,60 @@ export function RadarTools(): React.JSX.Element {
     void loadFirst(filters);
   }, [filters, loadFirst]);
 
-  /** Fetch Radar's next batch; returns how many rows were appended for the current filters. */
-  async function loadMore(): Promise<number> {
-    if (!cursor || loadingMore) return 0;
-    const gen = generation.current;
-    function stopLoadingMore(detail: string): void {
-      setMoreError(detail);
-      setCursor(null);
-    }
-
-    setLoadingMore(true);
-    try {
-      const res = await getRadarPage(filters, cursor);
-      if (gen !== generation.current) return 0; // the filters changed while this page was loading
-      if (!res.ok) {
-        stopLoadingMore(res.detail);
-        return 0;
-      }
-      if (res.body.state !== "ok") {
-        stopLoadingMore(res.body.detail ?? `Radar is ${res.body.state}`);
-        return 0;
-      }
-      // Radar's daily run can move a tool between batches (Radar spec 004), so dedupe by slug.
-      const seen = new Set(tools.map((t) => t.slug));
-      const added = res.body.tools.filter((t) => !seen.has(t.slug));
-      setTools((prev) => [...prev, ...added]);
-      setCursor(res.body.next_cursor);
-      return added.length;
-    } catch (e: unknown) {
-      if (gen === generation.current) stopLoadingMore(String(e));
-      return 0;
-    } finally {
-      if (gen === generation.current) setLoadingMore(false);
-    }
-  }
-
   const pageStart = pageIndex * PAGE_SIZE;
   const pageTools = tools.slice(pageStart, pageStart + PAGE_SIZE);
   const hasLoadedNext = pageStart + PAGE_SIZE < tools.length;
   const hasNext = hasLoadedNext || (!!cursor && !moreError);
 
+  /**
+   * Show the next page. Past the loaded rows, fetch Radar's next batches (up to 3, since a batch can
+   * dedupe to nothing): they first fill this page if it's short, and the page only advances when
+   * rows exist beyond it. The loop carries its own cursor and seen-set (state updates aren't visible
+   * mid-loop), and writes state once at the end.
+   */
   async function nextPage(): Promise<void> {
     if (hasLoadedNext) {
       setPageIndex((i) => i + 1);
       return;
     }
-    // Past the loaded rows: fetch Radar's next batch. It first fills this page if it's short, and
-    // only advances when rows now exist beyond it.
+    if (!cursor || loadingMore) return;
     const gen = generation.current;
-    const total = tools.length + (await loadMore());
-    if (gen === generation.current && total > pageStart + PAGE_SIZE) setPageIndex((i) => i + 1);
+    function stop(detail: string): void {
+      setMoreError(detail);
+      setCursor(null);
+    }
+
+    setLoadingMore(true);
+    // Radar's daily run can move a tool between batches (Radar spec 004), so dedupe by slug.
+    const seen = new Set(tools.map((t) => t.slug));
+    const added: RadarTool[] = [];
+    let next: string | null = cursor;
+    let failed = false;
+    try {
+      for (let attempt = 0; attempt < 3 && next; attempt++) {
+        const res = await getRadarPage(filters, next);
+        if (gen !== generation.current) return; // the filters changed while this page was loading
+        if (!res.ok || res.body.state !== "ok") {
+          stop(res.ok ? (res.body.detail ?? `Radar is ${res.body.state}`) : res.detail);
+          failed = true;
+          break;
+        }
+        const fresh = res.body.tools.filter((t) => !seen.has(t.slug));
+        fresh.forEach((t) => seen.add(t.slug));
+        added.push(...fresh);
+        next = res.body.next_cursor;
+        if (fresh.length > 0) break;
+      }
+    } catch (e: unknown) {
+      if (gen === generation.current) stop(String(e));
+      failed = true;
+    } finally {
+      if (gen === generation.current) setLoadingMore(false);
+    }
+    if (gen !== generation.current) return;
+    if (added.length > 0) setTools((prev) => [...prev, ...added]);
+    if (!failed) setCursor(next);
+    if (tools.length + added.length > pageStart + PAGE_SIZE) setPageIndex((i) => i + 1);
   }
 
   function setFilter<K extends keyof RadarFilters>(key: K, value: RadarFilters[K]): void {

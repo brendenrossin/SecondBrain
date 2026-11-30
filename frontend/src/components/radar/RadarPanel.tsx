@@ -48,7 +48,7 @@ function ExternalLink({ url, children }: { url: string | null | undefined; child
 
 /** "github.com/x/orca" from a tool URL, for the panel's Open link. */
 function toolHome(url: string | null): string {
-  const href = safeHref(url);
+  const href = safeHref(url); // already parsed once, so this can't throw
   if (!href) return "";
   const u = new URL(href);
   return `${u.hostname.replace(/^www\./, "")}${u.pathname.replace(/\/$/, "")}`;
@@ -86,6 +86,7 @@ function CallButtons({
   const [error, setError] = useState<string | null>(null);
 
   async function choose(status: RadarCall): Promise<void> {
+    if (tool.my_call === status) return; // already my call: don't log a duplicate
     setSaving(status);
     setError(null);
     try {
@@ -132,14 +133,15 @@ function ToolPanel({ slug, onCalled }: { slug: string; onCalled: (updated: Radar
   const [error, setError] = useState<string | null>(null);
 
   function saved(updated: RadarTool): void {
-    setTool((prev) =>
-      prev && {
+    setTool((prev) => {
+      if (!prev || prev.slug !== updated.slug) return prev; // a late save for another tool
+      return {
         ...prev,
         my_call: updated.my_call,
         my_call_at: updated.my_call_at,
         my_call_history: [...prev.my_call_history, { at: updated.my_call_at, status: updated.my_call, note: "" }],
-      }
-    );
+      };
+    });
     onCalled(updated);
   }
 
@@ -263,7 +265,7 @@ export function RadarPanelFrame({
       aria-label="Tool details"
       className={cn(
         slug ? "fixed inset-0 z-[60] overflow-y-auto bg-bg p-4" : "hidden",
-        "md:static md:z-auto md:block md:bg-transparent md:p-0 md:sticky md:top-0 md:self-start"
+        "md:z-auto md:block md:bg-transparent md:p-0 md:sticky md:top-0 md:self-start"
       )}
     >
       <div className="glass-card p-5 md:max-h-[calc(100vh-7rem)] md:overflow-y-auto">
@@ -277,7 +279,7 @@ export function RadarPanelFrame({
           </button>
         )}
         {slug ? (
-          <ToolPanel slug={slug} onCalled={onCalled} />
+          <ToolPanel key={slug} slug={slug} onCalled={onCalled} />
         ) : (
           <p className="text-[12px] text-text-dim">Select a tool to see what it is, where it&apos;s been seen, and your call.</p>
         )}

@@ -103,6 +103,15 @@ Feature: Radar call buttons and hot-first sort (backend pytest with MockTranspor
     Then orca appears once
 ```
 
+## Deferred from code review
+Code review of `6cb4c19..c53b083`, 2026-11-29:
+- With the "My call" filter on, a row whose call changes stays listed until the next refetch.
+- Every call does a health check before it posts (one extra Radar request), as the spec asks.
+- The panel's optimistic history entry has `note: ""` and Radar's `my_call_at`. It's exact until a
+  note UI exists.
+- The `RadarSort` type includes "signal", but the dropdown stores `undefined` for it (the backend
+  default). That's harmless.
+
 ## Files
 | File | Action | Note |
 |---|---|---|

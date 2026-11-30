@@ -219,7 +219,9 @@ class RadarClient:
         if status < 200 or 300 <= status < 400:
             return RadarResult("incompatible", detail=http_detail)
         if status >= 400:
-            if status == 404 and slug is not None:
+            # Radar's own "no tool" JSON means an unknown slug. A bare 404 (e.g. an older Radar without
+            # the route, such as /call before Radar spec 004) is an incompatible API, not a missing tool.
+            if status == 404 and slug is not None and _error_text(response).startswith("no tool"):
                 return RadarResult("ok", detail=f"no radar tool {slug!r}")
             if status == 400 and cursor_sent:
                 return RadarResult("bad_cursor", detail=_error_text(response))

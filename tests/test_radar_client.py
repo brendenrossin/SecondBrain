@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import UTC, datetime
 
@@ -247,13 +248,13 @@ def _body(kind: str, valid: object) -> bytes:
     }[kind]
 
 
-def _expected(status: int, body: str, method: str) -> str:
+def _expected(status: int, body: str, _method: str) -> str:
     if status >= 500:
         return "unavailable"
     if status < 200 or 300 <= status < 400:
         return "incompatible"
     if status >= 400:
-        return "ok" if (status == 404 and method == "tool") else "incompatible"
+        return "incompatible"  # a 404 is "no tool" only with Radar's own JSON error (tested separately)
     if body in ("not json", "", "bad-utf8"):
         return "unavailable"
     return "ok" if body == "valid" else "incompatible"
@@ -284,3 +285,41 @@ def test_client_status_body_matrix_maps_per_table(status, body, method):
 def test_client_request_errors_are_unavailable(exc, method):
     _, _, call = METHODS[method]
     assert call(FakeRadar(raises=exc).client()).state == "unavailable"
+
+
+# --- spec 012: set_call and sort ---------------------------------------------------------------------
+
+
+def test_set_call_posts_json_without_browser_headers():
+    fake = FakeRadar({"/v1/tools/orca/call": json_response(tool(my_call="trial"))})
+    result = fake.client().set_call("orca", "trial", "try it")
+    assert (result.state, result.data.my_call if result.data else None) == ("ok", "trial")
+    sent = fake.requests[-1]
+    assert sent.method == "POST" and sent.url.raw_path == b"/v1/tools/orca/call"
+    assert json.loads(sent.content) == {"status": "trial", "note": "try it"}
+    assert sent.headers["content-type"] == "application/json"
+    assert "origin" not in sent.headers and "sec-fetch-site" not in sent.headers
+
+
+def test_set_call_unknown_tool_is_ok_without_data():
+    fake = FakeRadar({"/v1/tools/nope/call": json_response({"error": "no tool 'nope'"}, 404)})
+    result = fake.client().set_call("nope", "trial")
+    assert (result.state, result.data, result.detail) == ("ok", None, "no radar tool 'nope'")
+
+
+def test_a_bare_404_from_an_older_radar_is_incompatible():
+    result = FakeRadar().client().set_call("orca", "trial")  # unrouted: plain-text "Not Found"
+    assert result.state == "incompatible" and "HTTP 404" in (result.detail or "")
+
+
+@pytest.mark.parametrize("status", [400, 403, 413, 415])
+def test_set_call_refusals_are_incompatible(status):
+    fake = FakeRadar({"/v1/tools/orca/call": json_response({"error": "refused"}, status)})
+    result = fake.client().set_call("orca", "trial")
+    assert result.state == "incompatible" and f"HTTP {status}" in (result.detail or "")
+
+
+def test_list_tools_forwards_sort():
+    fake = FakeRadar()
+    fake.client().list_tools(sort="signal")
+    assert fake.requests[-1].url.params["sort"] == "signal"

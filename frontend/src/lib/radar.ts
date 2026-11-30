@@ -173,7 +173,13 @@ export function getRadarTool(slug: string): Promise<Fetched<RadarToolResponse>> 
 
 /** Only http(s) URLs become links; anything else (javascript:, data:, …) stays text. */
 export function safeHref(url: string | null | undefined): string | null {
-  return url && /^https?:\/\//i.test(url) ? url : null;
+  if (!url || !/^https?:\/\//i.test(url)) return null;
+  try {
+    new URL(url); // third-party data: a malformed URL must not throw during render
+    return url;
+  } catch {
+    return null;
+  }
 }
 
 /** Third-party values as display text: strings as-is, anything else JSON-encoded. */

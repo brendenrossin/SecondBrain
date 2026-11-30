@@ -47,14 +47,15 @@ v0.3.0, after Brent's second look:
   keeps the rows) still apply to Next.
 
 Fixed means:
-- "Last 7 days" is a compact strip of chips, at most 8, then "+N more".
+- "New & moving" is one line of at most 10 names, then "+N more" (v0.3.0).
 - Rows show only the signals that exist, plus a one-line subtitle (the repo, or the source domain)
   and the 7-day star change.
 - Filters are one compact toolbar row.
 - The card shows readable dates and skips empty history events.
 
 This is frontend-only and needs no API or Radar change. Ordering stays Radar's, because
-`/v1/tools` has no sort parameter, so "hot first" ordering needs a Radar spec. This spec supersedes
+`/v1/tools` had no sort parameter at the time. Hot-first ordering came later, with Radar spec 004
+and SecondBrain spec 012. This spec supersedes
 spec 010's row-placeholder scenarios ("unknown", "—").
 
 ## Acceptance Criteria
@@ -65,7 +66,7 @@ Feature: Radar page UI polish (frontend, vitest + Testing Library)
     Given week.new has 12 tools
     When the Radar page renders
     Then the "New & moving" section shows 10 tool names and a "+2 more" button
-    And clicking "+4 more" shows all 12 and a "Show less" button
+    And clicking "+2 more" shows all 12 and a "Show less" button
 
   Scenario: a small week shows every chip and no toggle
     Given week.new has 3 tools
@@ -183,6 +184,11 @@ Feature: Radar page UI polish (frontend, vitest + Testing Library)
     When the user selects the row
     Then there is no "Maturity history" heading
 ```
+
+## Deferred from code review
+Code review of `6cb4c19..c53b083`, 2026-11-29:
+- The phone's full-screen panel doesn't move focus into itself, close on Escape, or lock the
+  scroll behind it.
 
 ## Files
 | File | Action | Note |

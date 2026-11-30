@@ -653,3 +653,59 @@ describe("Radar calls and sort (spec 012)", () => {
     expect(screen.getAllByRole("button", { name: /Orca/ }).filter((b) => b.dataset.testid === "radar-row")).toHaveLength(1);
   });
 });
+
+describe("Radar code-review fixes (specs 011/012)", () => {
+  function onCall(slug: string, reply: Reply | Promise<Reply>) {
+    routes.push((url) => (url === `/api/v1/radar/tools/${slug}/call` ? reply : undefined));
+  }
+
+  it.each(["https://", "http://exa mple.com/x"])("survives a malformed tool URL %s", async (url) => {
+    onTool("orca", { body: { state: "ok", detail: null, tool: detail({ url, note: "still here" }) } });
+    await renderPage(page({ tools: [tool({ url })] }));
+    fireEvent.click(screen.getByTestId("radar-row"));
+    expect(await screen.findByText("still here")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /^Open / })).toBeNull();
+  });
+
+  it("does not resend the call that is already set", async () => {
+    onTool("orca", { body: { state: "ok", detail: null, tool: detail({ my_call: "trial" }) } });
+    await renderPage(page({ tools: [tool({ my_call: "trial" })] }));
+    fireEvent.click(screen.getByTestId("radar-row"));
+    const group = await screen.findByRole("group", { name: "Your call" });
+    fireEvent.click(within(group).getByRole("button", { name: "Trial" }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls.some((u) => u.endsWith("/call"))).toBe(false);
+  });
+
+  it("never paints a late save onto another tool's panel", async () => {
+    let resolve!: (r: Reply) => void;
+    onCall("orca", new Promise<Reply>((r) => (resolve = r)));
+    const herder = tool({ slug: "herder", name: "Herder", my_call: null });
+    onTool("orca", { body: { state: "ok", detail: null, tool: detail({ my_call: null }) } });
+    onTool("herder", { body: { state: "ok", detail: null, tool: detail({ slug: "herder", name: "Herder", my_call: null }) } });
+    await renderPage(page({ tools: [tool({ my_call: null }), herder] }));
+    fireEvent.click(screen.getAllByTestId("radar-row")[0]);
+    const group = await screen.findByRole("group", { name: "Your call" });
+    fireEvent.click(within(group).getByRole("button", { name: "Trial" }));
+    fireEvent.click(screen.getAllByTestId("radar-row")[1]);
+    const panel = screen.getByRole("complementary", { name: "Tool details" });
+    await within(panel).findByRole("heading", { name: "Herder" });
+    resolve({ body: { state: "ok", detail: null, tool: tool({ my_call: "trial" }) } });
+    await new Promise((r) => setTimeout(r, 0));
+    const herderGroup = within(panel).getByRole("group", { name: "Your call" });
+    expect(within(herderGroup).getByRole("button", { name: "Trial" }).getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("keeps fetching past an all-duplicate batch", async () => {
+    const many = Array.from({ length: 10 }, (_, i) => tool({ slug: `t${i}`, name: `Tool${i}` }));
+    onPage((url) => {
+      if (url.includes("cursor=c2")) return { body: page({ tools: [tool({ slug: "new1", name: "Fresh" })], week: null, next_cursor: null }) };
+      if (url.includes("cursor=c1")) return { body: page({ tools: [many[0], many[1]], week: null, next_cursor: "c2" }) };
+      return { body: page({ tools: many, next_cursor: "c1" }) };
+    });
+    render(<RadarPage />);
+    fireEvent.click(await screen.findByRole("button", { name: /Next/ }));
+    expect(await screen.findByRole("button", { name: /Fresh/ })).toBeTruthy();
+    expect(screen.getByText("11–11 of 11")).toBeTruthy();
+  });
+});
