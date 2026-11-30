@@ -23,7 +23,7 @@ suggestion-only, and the vault is the single source of truth.
   plain `uv run pytest` resolves to Anaconda's pytest.
 - Frontend: Next.js 15 in `frontend/`, served as a production build (`npm run start`). Gradio
   (`secondbrain.ui`) is deprecated.
-- `test_cmd` = the full suite: 1335 tests in about 55s (2026-11-29, after specs 006/009). It's
+- `test_cmd` = the full suite: 1904 tests in about 55s (2026-11-29, after spec 010). It's
   still fine for the synchronous Implemented gate. Frontend tests: `cd frontend && npx vitest run`
   (vitest 5 + jsdom + RTL, added by spec 006).
   `make check` = ruff + mypy + pytest.
@@ -102,7 +102,7 @@ second process.
 ## Current state
 As of 2026-11-29:
 - Phases 0–4 are delivered (ENGAGE-1 #12, FEED-1 #13, PRs #14–#15). Specs 001–004 are PRs #16–#22.
-- **Specs 001–004 and 006–009 are Implemented.** Spec 005 (dev-tooling scout) was Abandoned in
+- **Specs 001–004 and 006–010 are Implemented.** Spec 005 (dev-tooling scout) was Abandoned in
   favour of Radar (`~/code/radar`, ADR-011).
 - **FEED-2 slice 1 is delivered** (spec 006 + spec 009, PR #28, `70661d3`): 👍/👎 and first-click
   signals in `feed.db` with keyword snapshots, one-tap save to vault through KLIB-1, a "why ranked"
@@ -110,15 +110,23 @@ As of 2026-11-29:
   check on 2026-12-26** shows ≥ 15 `up` + `down` rows: `sqlite3 data/feed.db "SELECT value,
   COUNT(*) FROM feed_signals GROUP BY value"`. Brent's own test vote on an ESPN item counts unless
   he cleared it.
-- **FEED-6 (Radar page + brief line) is spec 010, in build in another session**, in the worktree
-  `~/code/second-brain-feed6` on `feat/feed-6-radar`. It must rebase onto main after PR #28 (which
-  touches `config.py`, `main.py` and `tests/conftest.py`).
+- **FEED-6 is spec 010 (Implemented), PR #30** from `feat/feed-6-radar`. It has not merged yet.
+  - What it is: a read-only proxy over Radar's local `/v1` API (`secondbrain/radar/`,
+    `api/radar.py`), a `/radar` page, and a brief line for Radar's latest *complete* run. The digest
+    gets a segment but never a count, so Radar never pushes (ADR-015).
+  - It's off by default.
+  - Rollout after merge: set `SECONDBRAIN_RADAR_ENABLED=true` in `.env`, `npm run build`, restart
+    the api and ui services, then QA `/radar` on desktop and phone.
+  - Deferred: the Lows in spec 010's Risks, plus `docs/optimizations/feed-6-radar-backlog.md`. The
+    top item is an overall deadline on the brief's Radar calls.
+  - After merge, delete the stale untracked `docs/specs/005-*.md` in the main checkout. Main now
+    holds the Abandoned 005 record.
 - Recall eval baseline (2026-11-23): PASS, recall@1 0.91, MRR 0.94, warm p95 about 143 ms, over 44 Witt
   notes / 1108 chunks with the MRR gate on.
 - Anthropic: specs 007/008 cut context-blurb spend. Brent raised the workspace limit to $15 on
   2026-11-29. Confirm the `context_generation` cost after the next daily sync.
-- **Next:** merge PR #29 (DELIVERED move plus this file). See the deferred lists in specs 004, 006
-  and 009 and in `docs/optimizations/` (`001-recall-backlog.md`, `feed-2-backlog.md`).
+- **Next:** merge PR #30 (FEED-6) and do its rollout. See the deferred lists in specs 004, 006, 009
+  and 010, and in `docs/optimizations/`.
 
 ## Domain notes
 **Known issues (2026-11-21):**
