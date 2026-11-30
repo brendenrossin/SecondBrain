@@ -174,7 +174,9 @@ class RadarClient:
         ):
             if value is not None:
                 params[key] = value
-        return self._request("/v1/tools", RadarToolPage, params=params, cursor_sent=cursor is not None)
+        return self._request(
+            "/v1/tools", RadarToolPage, params=params, cursor_sent=cursor is not None
+        )
 
     def set_call(self, slug: str, status: MyCall, note: str = "") -> RadarResult[RadarToolSummary]:
         """POST my call to Radar (its spec 004). Server-side only: no Origin or Sec-Fetch-* header."""

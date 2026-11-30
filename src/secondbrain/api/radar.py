@@ -55,7 +55,9 @@ def radar_page(
     health = client.health()
     if health.state != "ok" or health.data is None:
         return RadarPageResponse(state=cast(PageState, health.state), detail=health.detail)
-    tools = client.list_tools(maturity=maturity, status=status, kind=kind, q=q, cursor=cursor, sort=sort)
+    tools = client.list_tools(
+        maturity=maturity, status=status, kind=kind, q=q, cursor=cursor, sort=sort
+    )
     if tools.state == "bad_cursor":
         raise HTTPException(status_code=422, detail=BAD_CURSOR)
     if tools.state != "ok" or tools.data is None:

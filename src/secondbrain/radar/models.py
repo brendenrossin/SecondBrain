@@ -25,7 +25,9 @@ LEVELS: tuple[Level, ...] = ("hot", "rising", "established", "faded", "unknown")
 
 RadarState = Literal["ok", "disabled", "unavailable", "incompatible", "bad_cursor"]
 PageState = Literal["ok", "disabled", "unavailable", "incompatible"]
-RadarSort = Literal["recent", "signal"]  # Radar spec 004; signal = hot, rising, established, then stars
+RadarSort = Literal[
+    "recent", "signal"
+]  # Radar spec 004; signal = hot, rising, established, then stars
 
 
 class _Mirror(BaseModel):

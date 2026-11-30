@@ -261,13 +261,17 @@ def test_routes_run_the_client_off_the_event_loop(
 def test_the_page_asks_radar_for_hot_first_by_default(client, use_radar):
     fake = use_radar(FakeRadar())
     client.get("/api/v1/radar")
-    assert [r.url.params.get("sort") for r in fake.requests if r.url.path == "/v1/tools"] == ["signal"]
+    assert [r.url.params.get("sort") for r in fake.requests if r.url.path == "/v1/tools"] == [
+        "signal"
+    ]
 
 
 def test_recent_sort_is_forwarded_and_a_bad_sort_never_reaches_radar(client, use_radar):
     fake = use_radar(FakeRadar())
     client.get("/api/v1/radar", params={"sort": "recent"})
-    assert [r.url.params.get("sort") for r in fake.requests if r.url.path == "/v1/tools"] == ["recent"]
+    assert [r.url.params.get("sort") for r in fake.requests if r.url.path == "/v1/tools"] == [
+        "recent"
+    ]
     fake.requests.clear()
     assert client.get("/api/v1/radar", params={"sort": "stars"}).status_code == 422
     assert fake.requests == []
@@ -293,14 +297,21 @@ def test_setting_a_call_goes_through_radar_server_side(client, use_radar):
 
 def test_a_cross_site_call_is_refused_before_radar(client, use_radar):
     fake = use_radar(FakeRadar())
-    r = client.post("/api/v1/radar/tools/orca/call", json={"status": "trial"},
-                    headers={"Sec-Fetch-Site": "cross-site"})
+    r = client.post(
+        "/api/v1/radar/tools/orca/call",
+        json={"status": "trial"},
+        headers={"Sec-Fetch-Site": "cross-site"},
+    )
     assert r.status_code == 403 and fake.requests == []
 
 
 @pytest.mark.parametrize(
     ("slug", "body"),
-    [("orca", {"status": "maybe"}), ("orca", {"status": "trial", "note": "x" * 501}), (".bad", {"status": "trial"})],
+    [
+        ("orca", {"status": "maybe"}),
+        ("orca", {"status": "trial", "note": "x" * 501}),
+        (".bad", {"status": "trial"}),
+    ],
 )
 def test_a_bad_call_request_never_reaches_radar(client, use_radar, slug, body):
     fake = use_radar(FakeRadar())
@@ -316,9 +327,15 @@ def test_a_call_on_an_unknown_tool_is_a_404(client, use_radar):
 
 @pytest.mark.parametrize(
     ("fake", "state"),
-    [(FakeRadar(raises=httpx.ConnectError("refused")), "unavailable"),
-     (FakeRadar({"/v1/tools/orca/call": json_response({"error": "browser writes are refused"}, 403)}),
-      "incompatible")],
+    [
+        (FakeRadar(raises=httpx.ConnectError("refused")), "unavailable"),
+        (
+            FakeRadar(
+                {"/v1/tools/orca/call": json_response({"error": "browser writes are refused"}, 403)}
+            ),
+            "incompatible",
+        ),
+    ],
     ids=["down", "refused"],
 )
 def test_radar_down_or_refusing_gives_a_state_not_a_5xx(client, use_radar, fake, state):
