@@ -218,6 +218,7 @@ export function RadarTools(): React.JSX.Element {
 
     setMoreError(null);
     setLoadingMore(false);
+    setCursor(null); // no Load more with the old filters' cursor until the new first page arrives
     try {
       const res = await getRadarPage(f);
       if (gen !== generation.current) return;

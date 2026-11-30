@@ -1129,6 +1129,12 @@ Code review, 2026-11-29: Low findings, not fixed in this spec.
 - Filters stay clickable under a non-ok notice, and each click refetches.
 - `radar_page` passes `tools.state` without the `cast` used elsewhere. It's safe, because
   `bad_cursor` is handled first.
+- (Re-review.) The Load more double-submit guard reads `loadingMore` from React state, not a
+  ref. It holds today because the button is disabled once it re-renders.
+- (Re-review.) No test covers a filter change while a Load more is in flight, and the slow-response
+  test settles with a bare `setTimeout(0)` outside `act`.
+- (Re-review.) While a new first page loads, the chips show the new filters but the rows are still
+  the old ones.
 
 ## Files
 | File | Action | Note |

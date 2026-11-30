@@ -361,6 +361,19 @@ describe("Radar page request races (code review)", () => {
     expect(screen.getAllByRole("button", { name: /Second/ })).toHaveLength(1);
   });
 
+  it("hides Load more while a new first page loads", async () => {
+    const slowHot = deferred();
+    onPage((url) => (url.includes("maturity=hot") ? slowHot.promise : { body: page({ next_cursor: "c1" }) }));
+    render(<RadarPage />);
+    await screen.findByRole("button", { name: "Load more" });
+    fireEvent.click(screen.getByRole("button", { name: "hot", pressed: false }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Load more" })).toBeNull());
+    slowHot.resolve({ body: page({ tools: [tool({ slug: "h", name: "Hotter" })], next_cursor: "c2" }) });
+    await screen.findByRole("button", { name: /Hotter/ });
+    expect(screen.getByRole("button", { name: "Load more" })).toBeTruthy();
+    expect(calls.some((u) => u.includes("cursor=c1"))).toBe(false);
+  });
+
   it("explains a Radar failure on a follow-up page", async () => {
     onPage((url) =>
       url.includes("cursor=c1")
