@@ -22,8 +22,13 @@ FETCH_TIMEOUT = 30.0  # per connect/read operation
 FETCH_DEADLINE = 90.0  # whole fetch, all redirect hops included
 YOUTUBE_TIMEOUT = 60.0
 MAX_REDIRECTS = 5
+# Only encodings whose expansion is bounded per chunk (zlib, ~1000:1). Brotli and zstd
+# can turn a few hundred bytes into GBs inside a single decode, past any size cap.
+_ACCEPT_ENCODING = "gzip, deflate"
+_ALLOWED_ENCODINGS = frozenset({"", "identity", "gzip", "x-gzip", "deflate"})
 
 logger = logging.getLogger(__name__)
+_monotonic = time.monotonic  # module alias, so tests can drive the clock
 
 _USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -136,16 +141,17 @@ def _safe_get(url: str, *, timeout: float, max_bytes: int) -> httpx.Response:
             too many redirects or an invalid redirect Location.
         httpx.HTTPError: On network errors.
     """
-    deadline = time.monotonic() + FETCH_DEADLINE
+    deadline = _monotonic() + FETCH_DEADLINE
     current = url
     for _ in range(MAX_REDIRECTS + 1):
+        _check_deadline(deadline)
         check_public_url(current)
         with httpx.stream(
             "GET",
             current,
             follow_redirects=False,
             timeout=timeout,
-            headers={"User-Agent": _USER_AGENT},
+            headers={"User-Agent": _USER_AGENT, "Accept-Encoding": _ACCEPT_ENCODING},
         ) as response:
             if response.is_redirect:
                 try:
@@ -157,8 +163,24 @@ def _safe_get(url: str, *, timeout: float, max_bytes: int) -> httpx.Response:
     raise ValueError(f"too many redirects (more than {MAX_REDIRECTS}) fetching {url!r}")
 
 
+def _check_deadline(deadline: float) -> None:
+    if _monotonic() > deadline:
+        raise ValueError(f"Fetch took longer than {FETCH_DEADLINE:.0f}s")
+
+
 def _read_capped(response: httpx.Response, max_bytes: int, deadline: float) -> httpx.Response:
-    """Read a streamed body into a plain Response, within the size cap and deadline."""
+    """Read a streamed body into a plain Response, within the size cap and deadline.
+
+    The deadline is checked per hop and per chunk. httpx has no total timeout, so a
+    server dripping its *headers* is bounded only by the per-read FETCH_TIMEOUT (an
+    accepted limit, spec 009).
+    """
+    encodings = {e.strip().lower() for e in response.headers.get("content-encoding", "").split(",")}
+    if not encodings <= _ALLOWED_ENCODINGS:
+        raise ValueError(
+            f"Refused Content-Encoding {response.headers['content-encoding']!r} "
+            "(only gzip/deflate are accepted)"
+        )
     declared = response.headers.get("content-length")
     if declared is not None and declared.isdigit() and int(declared) > max_bytes:
         raise ValueError(f"Response too large: {declared} bytes (max {max_bytes})")
@@ -167,8 +189,7 @@ def _read_capped(response: httpx.Response, max_bytes: int, deadline: float) -> h
         body.extend(chunk)
         if len(body) > max_bytes:
             raise ValueError(f"Response too large: over {max_bytes} bytes")
-        if time.monotonic() > deadline:
-            raise ValueError(f"Fetch took longer than {FETCH_DEADLINE:.0f}s")
+        _check_deadline(deadline)
     # iter_bytes already decoded any Content-Encoding, so drop the wire-level headers.
     headers = [
         (k, v)

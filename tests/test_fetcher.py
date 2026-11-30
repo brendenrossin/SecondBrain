@@ -136,6 +136,7 @@ class FakeNet:
         self.requests: list[tuple[str, bool]] = []
         # url -> (headers, wire bytes): served undecoded, e.g. a gzip body.
         self.raw: dict[str, tuple[dict[str, str], bytes]] = {}
+        self.sent_headers: list[dict[str, str]] = []
 
     def getaddrinfo(self, host: str, _port: int, *_args: object, **_kwargs: object) -> list[tuple]:
         if host not in self.dns:
@@ -144,10 +145,17 @@ class FakeNet:
 
     @contextmanager
     def stream(
-        self, method: str, url: str, *, follow_redirects: bool = False, **_kwargs: object
+        self,
+        method: str,
+        url: str,
+        *,
+        follow_redirects: bool = False,
+        headers: dict[str, str] | None = None,
+        **_kwargs: object,
     ) -> Iterator[httpx.Response]:
         assert method == "GET"
         self.requests.append((url, follow_redirects))
+        self.sent_headers.append(headers or {})
         if url in self.raw:
             headers, wire = self.raw[url]
             yield httpx.Response(
@@ -367,14 +375,44 @@ class TestFetchLimits:
         with pytest.raises(ValueError, match="Response too large"):
             fetch_content("https://example.com/a.pdf")
 
+    @staticmethod
+    def _clock(monkeypatch: pytest.MonkeyPatch, *readings: float) -> None:
+        """Drive fetcher._monotonic: the given readings, then the last one forever."""
+        values = list(readings)
+        monkeypatch.setattr(
+            fetcher, "_monotonic", lambda: values.pop(0) if len(values) > 1 else values[0]
+        )
+
     def test_a_fetch_past_the_deadline_is_abandoned(
         self, net: FakeNet, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        clock = iter([0.0, fetcher.FETCH_DEADLINE + 1])
-        monkeypatch.setattr(fetcher.time, "monotonic", lambda: next(clock))
+        # start, hop check, then the first body chunk lands past the deadline
+        self._clock(monkeypatch, 0.0, 0.0, fetcher.FETCH_DEADLINE + 1)
         net.routes["https://example.com/slow"] = httpx.Response(200, content=_HTML)
         with pytest.raises(ValueError, match="longer than"):
             fetch_content("https://example.com/slow")
+
+    def test_slow_redirect_hops_hit_the_deadline(
+        self, net: FakeNet, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # start, first hop in time, second hop past the deadline
+        self._clock(monkeypatch, 0.0, 0.0, fetcher.FETCH_DEADLINE + 1)
+        net.routes["https://example.com/a"] = _redirect(302, "https://example.com/b")
+        net.routes["https://example.com/b"] = httpx.Response(200, content=_HTML)
+        with pytest.raises(ValueError, match="longer than"):
+            fetch_content("https://example.com/a")
+        assert [u for u, _ in net.requests] == ["https://example.com/a"]
+
+    def test_only_bounded_encodings_are_requested(self, net: FakeNet) -> None:
+        net.routes["https://example.com/post"] = httpx.Response(200, content=_HTML)
+        fetch_content("https://example.com/post")
+        assert net.sent_headers[0]["Accept-Encoding"] == "gzip, deflate"
+
+    @pytest.mark.parametrize("encoding", ["br", "zstd", "gzip, br"])
+    def test_an_unbounded_encoding_is_refused_unread(self, net: FakeNet, encoding: str) -> None:
+        net.raw["https://example.com/bomb"] = ({"content-encoding": encoding}, b"\x00" * 64)
+        with pytest.raises(ValueError, match="Refused Content-Encoding"):
+            fetch_content("https://example.com/bomb")
 
     def test_a_gzip_body_is_decoded_once(self, net: FakeNet) -> None:
         import gzip
