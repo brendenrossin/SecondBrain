@@ -162,3 +162,46 @@ export function asText(value: unknown): string {
   if (value === null || value === undefined) return "";
   return typeof value === "string" ? value : JSON.stringify(value);
 }
+
+/** Where a tool lives, in one short line: its repo, else its link's domain (spec 011). */
+export function toolSubtitle(tool: Pick<RadarTool, "repo" | "url">): string | null {
+  if (tool.repo) return tool.repo;
+  const href = safeHref(tool.url);
+  if (!href) return null;
+  try {
+    return new URL(href).hostname.replace(/^www\./, "");
+  } catch {
+    return null;
+  }
+}
+
+/** "★8.2k +120": compact stars plus the 7-day change when there is one (spec 011). */
+export function formatStars(stars: number | null, delta: number | null): string | null {
+  if (stars === null) return null;
+  const change = delta ? ` ${delta > 0 ? "+" : ""}${delta}` : "";
+  return `★${compactCount(stars)}${change}`;
+}
+
+/** 950 → "950", 8200 → "8.2k", 12_400 → "12k". */
+function compactCount(n: number): string {
+  if (n >= 10_000) return `${Math.round(n / 1000)}k`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  return `${n}`;
+}
+
+/** "Nov 20, 2026" for an ISO date or timestamp; the raw text if it doesn't parse. */
+export function formatDate(iso: string | null | undefined): string {
+  return formatUtcDate(iso, { month: "short", day: "numeric", year: "numeric" });
+}
+
+/** "Nov 21" for a row; Radar keeps 12 months, so the year is noise there (spec 011). */
+export function formatShortDate(iso: string | null | undefined): string {
+  return formatUtcDate(iso, { month: "short", day: "numeric" });
+}
+
+function formatUtcDate(iso: string | null | undefined, options: Intl.DateTimeFormatOptions): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleDateString("en-US", { ...options, timeZone: "UTC" });
+}
