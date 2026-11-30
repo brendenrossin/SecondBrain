@@ -9,6 +9,7 @@ Completed work, moved here after PR merge. Grouped by epic, ordered by completio
 | ID | Ticket | Completed | PR |
 |----|--------|-----------|----|
 | FEED-1 | RSS attention router: ~10 sources (AI + Padres/Michigan/NFL), free heuristic ranking (trust x interests x 48h recency decay), one batched Haiku call (~$0.10/mo), Feed page + Today block, vault-configured sources | 2026-09-05 | [#13](https://github.com/brendenrossin/SecondBrain/pull/13) |
+| FEED-2 (slice 1) | Engagement capture + save to vault (spec 006): 👍/👎 and first-click signals in `feed.db` with keyword snapshots, beacon clicks, one-tap save to vault via KLIB-1 (claim-once, retryable), "why ranked" breakdown, no ranking change. Also shipped: SSRF guard in the content fetcher (spec 009), and CSRF + trusted-host guards on the API | 2026-11-29 | [#28](https://github.com/brendenrossin/SecondBrain/pull/28) |
 
 ---
 
