@@ -793,7 +793,7 @@ async def test_recall_makes_no_network_calls_once_the_model_is_loaded(main_app_e
 
     app, _data = main_app_env
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         with patch("socket.socket.connect", side_effect=AssertionError("network")) as connect:
             resp = await client.post("/api/v1/recall", json={"query": TEST_QUERY})
 
@@ -923,7 +923,7 @@ async def _post_many(app_env: RecallEnv, n: int, body: dict) -> list:
 
     app = app_env.client.app
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         return await asyncio.gather(*(client.post("/api/v1/recall", json=body) for _ in range(n)))
 
 
@@ -1211,7 +1211,7 @@ async def _apost(env: RecallEnv, body: dict | None = None):
     import httpx
 
     transport = httpx.ASGITransport(app=env.client.app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         return await client.post("/api/v1/recall", json=body or {"query": TEST_QUERY})
 
 

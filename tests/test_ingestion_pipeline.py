@@ -353,3 +353,17 @@ class TestIngestionPipeline:
 
         assert job.status == JobStatus.FAILED
         assert "LLM timeout" in job.error
+
+
+def test_blocked_fetch_fails_job_with_message(tmp_path: Path) -> None:
+    """Spec 009: a BlockedURLError from the fetcher becomes a FAILED job carrying the message."""
+    from secondbrain.ingestion.fetcher import BlockedURLError
+
+    pipeline, mock_fetcher, mock_auditor, _compiler = _make_pipeline(tmp_path)
+    mock_fetcher.side_effect = BlockedURLError(
+        "blocked: non-public address 127.0.0.1 for host 'evil.test'"
+    )
+    job = pipeline.run("https://evil.test/x")
+    assert job.status == JobStatus.FAILED
+    assert job.error is not None and job.error.startswith("blocked: non-public address")
+    mock_auditor.audit.assert_not_called()

@@ -85,7 +85,7 @@ _ENGAGE-1 delivered — see [DELIVERED.md](DELIVERED.md)._
 
 | ID | Ticket | Est. | Status | Spec |
 |----|--------|------|--------|------|
-| FEED-2 | Engagement learning (click/thumbs → interest-weight tuning) + "save to vault" via KLIB-1 | 2d | Backlog | — |
+| FEED-2 | Engagement learning + "save to vault" via KLIB-1, in two slices (ADR-013). **Slice 1** = spec 006: 👍/👎 + first-click signals in `feed.db`, one-tap save to vault, "why ranked", beacon clicks — no ranking change. **Slice 2** (learning rule, learned-weights panel, reset) = a future spec, drafted only if the day-28 check after slice 1's rollout shows ≥ 15 thumbs. | 2d | In Progress (slice 1) | [spec 006](specs/006-feed-engagement-learning-and-save-to-vault.md) |
 | FEED-3 | Google Calendar read-only → real events in the daily brief | 1-2d | Backlog | [exploration](features/EXPLORATION-calendar-integration.md) |
 | FEED-4 | Gmail read-only (absorbs EMAIL-1): trusted-sender summaries, recruiter/family detection, newsletter ingestion | 5-7d | Backlog | [spec](features/email-ingestion.md) |
 | FEED-5 | Podcasts (captions) / X — deferred until the cheaper feed proves the habit; expensive sources | TBD | Backlog | — |

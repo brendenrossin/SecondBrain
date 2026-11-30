@@ -1,4 +1,10 @@
+import math
+import re
+from datetime import UTC, datetime
+
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from secondbrain.feed.models import FeedItem
 from secondbrain.feed.rank import (
@@ -133,3 +139,93 @@ def test_select_top_n_respects_n_when_minimums_infeasible():
     ranked = rank_items(ai + sports, interests, now_ts=NOW)
     top = select_top_n(ranked, n=2, min_per_type=2, types=("ai", "sports"))
     assert len(top) == 2  # never exceeds n even though min_per_type*types=4 > n
+
+
+# --- Spec 006: why ranked -----------------------------------------------------------
+
+
+def _iso(ts):
+    return datetime.fromtimestamp(ts, UTC).isoformat()
+
+
+def test_scores_are_unchanged_from_feed1():
+    item = _item("u1", "New agents framework", trust=0.8, published=_iso(NOW - 48 * 3600))
+    rank_items([item], {"agents": 2.0}, now_ts=NOW)
+    assert item.score == pytest.approx(1.2)
+
+
+def test_rank_why_explains_the_score_that_was_used():
+    item = _item("u1", "New agents framework", trust=0.8, published=_iso(NOW - 48 * 3600))
+    rank_items([item], {"agents": 2.0, "Claude": 1.8}, now_ts=NOW)
+    why = item.rank_why
+    assert why is not None
+    assert why["trust"] == 0.8
+    assert why["keywords"] == [{"keyword": "agents", "weight": 2.0}]
+    assert why["recency"] == pytest.approx(0.5)
+    assert why["score"] == pytest.approx(1.2)
+    assert why["score"] == item.score
+
+
+def test_rank_why_keeps_config_case_and_order():
+    item = _item("u1", "claude ships AGENTS", trust=1.0)
+    rank_items([item], {"Agents": 1.0, "rag": 3.0, "Claude": 2.0}, now_ts=NOW)
+    assert item.rank_why is not None
+    assert item.rank_why["keywords"] == [
+        {"keyword": "Agents", "weight": 1.0},
+        {"keyword": "Claude", "weight": 2.0},
+    ]
+
+
+_published = st.one_of(
+    st.none(),
+    st.just("not a date"),
+    st.floats(min_value=-2000.0, max_value=2000.0).map(lambda h: _iso(NOW - h * 3600)),
+)
+_interests = st.dictionaries(
+    st.text(min_size=1, max_size=12), st.floats(min_value=0.0, max_value=10.0), max_size=6
+)
+_items = st.builds(
+    FeedItem,
+    url=st.uuids().map(str),
+    source_label=st.just("s"),
+    type=st.sampled_from(["ai", "sports"]),
+    title=st.text(max_size=40),
+    snippet=st.text(max_size=40),
+    published_at=_published,
+    trust=st.floats(min_value=0.0, max_value=1.0),
+)
+
+
+@settings(max_examples=200, deadline=None)
+@given(item=_items, interests=_interests)
+def test_rank_why_reproduces_score(item, interests):
+    rank_items([item], interests, now_ts=NOW)
+    why = item.rank_why
+    assert why is not None
+    weights = sum(k["weight"] for k in why["keywords"])
+    expected = why["trust"] * (1 + weights) * why["recency"]
+    assert math.isclose(item.score, expected, rel_tol=1e-9, abs_tol=1e-12)
+    assert why["score"] == item.score
+    assert all(k["keyword"] in interests for k in why["keywords"])
+
+
+def _feed1_score(item, interests, now_ts):
+    """FEED-1's formula, re-implemented independently as the ordering oracle."""
+    haystack = f"{item.title} {item.snippet}".lower()
+    bonus = 0.0
+    for kw, weight in interests.items():
+        if kw.strip() and re.search(rf"\b{re.escape(kw.lower())}\b", haystack):
+            bonus += weight
+    return item.trust * (1.0 + bonus) * recency_decay(item.published_at, now_ts)
+
+
+@settings(max_examples=200, deadline=None)
+@given(
+    items=st.lists(_items, max_size=8, unique_by=lambda i: i.url),
+    interests=_interests,
+)
+def test_order_matches_feed1_oracle(items, interests):
+    expected = [
+        i.url for i in sorted(items, key=lambda i: _feed1_score(i, interests, NOW), reverse=True)
+    ]
+    assert [i.url for i in rank_items(list(items), interests, now_ts=NOW)] == expected

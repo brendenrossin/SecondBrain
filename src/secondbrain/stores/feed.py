@@ -5,19 +5,80 @@ Feed items are derived data, never vault content — they are re-fetchable, prun
 """
 
 import contextlib
+import json
 import logging
 import sqlite3
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from secondbrain.feed.models import FeedItem
 from secondbrain.feed.text import strip_html
 
 logger = logging.getLogger(__name__)
 
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
+
+SignalChannel = Literal["thumb", "click", "save"]
+SignalValue = Literal["up", "down", "click", "save"]
+
+# One row per (url, channel). A different value replaces the row with a fresh
+# timestamp and snapshot; the same value is a no-op, so a re-sent vote keeps its
+# created_at and only the first click or save ever counts.
+_UPSERT_SIGNAL = """
+    INSERT INTO feed_signals (item_url, channel, value, source_label, keywords, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(item_url, channel) DO UPDATE SET
+        value = excluded.value,
+        source_label = excluded.source_label,
+        keywords = excluded.keywords,
+        created_at = excluded.created_at
+    WHERE feed_signals.value != excluded.value
+"""
+
+
+# A claim with no completion after this long is treated as lost (e.g. the API
+# restarted mid-job): it reads as "failed" and can be claimed again.
+_SAVE_STALE_AFTER = timedelta(minutes=15)
+
+# One conditional upsert, so a claim is exclusive across connections without locks
+# (spec 006 Decision 4). Claimable: a failed save, a stale pending claim, or a
+# completed save whose page is gone from the vault.
+_CLAIM_SAVE = """
+    INSERT INTO feed_saves (url, requested_at) VALUES (?, ?)
+    ON CONFLICT(url) DO UPDATE SET requested_at = excluded.requested_at,
+                                   completed_at = NULL, wiki_path = NULL, error = NULL
+    WHERE feed_saves.error IS NOT NULL
+       OR (feed_saves.completed_at IS NULL AND feed_saves.requested_at <= ?)
+       OR (feed_saves.completed_at IS NOT NULL AND ? = 0)
+"""
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+@dataclass(frozen=True)
+class SaveClaim:
+    """The outcome of claim_save."""
+
+    ok: bool
+    token: str | None  # the claim's requested_at when ok
+    reason: Literal["saved", "in_progress"] | None = None
+    wiki_path: str | None = None  # set when reason == "saved"
+
+
+def _save_state(row: dict[str, Any], stale_before: str) -> str:
+    """saved | failed | pending | none, from the joined feed_saves columns (Decision 7)."""
+    if row["save_requested_at"] is None:
+        return "none"
+    if row["save_completed_at"] is not None:
+        return "saved"
+    if row["save_error"] is not None or row["save_requested_at"] <= stale_before:
+        return "failed"
+    return "pending"
 
 
 class FeedStore:
@@ -26,6 +87,9 @@ class FeedStore:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
         self._conn: sqlite3.Connection | None = None
+        # Whether feed_items has rank_why on this connection. False only in the
+        # degraded mode a failed v2 migration leaves behind (spec 006 Decision 6).
+        self._has_rank_why = False
 
     @property
     def conn(self) -> sqlite3.Connection:
@@ -39,6 +103,7 @@ class FeedStore:
             self._conn.execute("PRAGMA wal_autocheckpoint=1000")
             self._conn.execute("PRAGMA synchronous=NORMAL")
             self._init_schema()
+            self._has_rank_why = "rank_why" in self._feed_item_columns()
         return self._conn
 
     def _reconnect(self) -> None:
@@ -96,39 +161,92 @@ class FeedStore:
                 overview TEXT NOT NULL,
                 generated_at TEXT NOT NULL
             );
+
+            -- User intent (spec 006, ADR-014). Keyed by URL with no foreign key to
+            -- feed_items, so the 30-day item prune never touches these rows.
+            CREATE TABLE IF NOT EXISTS feed_signals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                item_url TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                value TEXT NOT NULL,
+                source_label TEXT NOT NULL,
+                keywords TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                UNIQUE (item_url, channel),
+                CHECK ((channel = 'thumb' AND value IN ('up', 'down'))
+                    OR (channel = 'click' AND value = 'click')
+                    OR (channel = 'save' AND value = 'save'))
+            );
+            CREATE TABLE IF NOT EXISTS feed_saves (
+                url TEXT PRIMARY KEY,
+                requested_at TEXT NOT NULL,
+                completed_at TEXT,
+                wiki_path TEXT,
+                error TEXT
+            );
         """)
         self.conn.commit()
         self._migrate()
 
     def _migrate(self) -> None:
-        """Run one-time data fixes, tracked in PRAGMA user_version.
+        """Run ordered one-time steps, each committing with its own PRAGMA user_version.
 
         v1 strips HTML from rows stored before `fetch` cleaned text at ingestion.
         A refresh only rewrites items still present in their source feed, so an
         article that has since aged out of its RSS window would otherwise keep
         raw markup on screen until the 30-day prune reached it.
 
+        v2 adds `feed_items.rank_why` (spec 006).
+
+        A failed step logs a warning and stops, leaving user_version at the last
+        completed step: the v1 backfill isn't idempotent, so it must never run
+        twice. The next open retries the remaining steps.
+
         Uses `self.conn` directly rather than the `_run` helpers on purpose: this
         runs inside `_init_schema`, and `_run`'s reconnect would re-enter the
         `conn` property and recurse until the stack blew.
         """
+        steps = ((1, self._backfill_plain_text), (2, self._add_rank_why_column))
         try:
             version = int(self.conn.execute("PRAGMA user_version").fetchone()[0])
-            if version >= _SCHEMA_VERSION:
-                return
-            self._backfill_plain_text()
-            # PRAGMA user_version is transactional, so it commits with the rows
-            # it describes — never a bumped version over unwritten data.
-            self.conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
-            self.conn.commit()
         except sqlite3.Error:
-            # Roll back, or the half-finished pass stays pending on this
-            # connection: it holds a write lock the other process blocks on, and
-            # the next unrelated commit() would persist it under version 0 —
-            # leaving the retry to strip already-stripped rows a second time.
-            with contextlib.suppress(Exception):
-                self.conn.rollback()
-            logger.warning("FeedStore: plain-text backfill failed", exc_info=True)
+            logger.warning("FeedStore: cannot read schema version", exc_info=True)
+            return
+        for target, step in steps:
+            if version >= target:
+                continue
+            try:
+                step()
+                # PRAGMA user_version is transactional, so it commits with the rows
+                # it describes — never a bumped version over unwritten data.
+                self.conn.execute(f"PRAGMA user_version = {target}")
+                self.conn.commit()
+            except sqlite3.Error:
+                # Roll back, or the half-finished step stays pending on this
+                # connection: it holds a write lock the other process blocks on, and
+                # the next unrelated commit() would persist it under the old version.
+                with contextlib.suppress(Exception):
+                    self.conn.rollback()
+                logger.warning("FeedStore: migration to v%d failed", target, exc_info=True)
+                return
+            version = target
+
+    def _feed_item_columns(self) -> set[str]:
+        return {str(r[1]) for r in self.conn.execute("PRAGMA table_info(feed_items)")}
+
+    def _alter_add_rank_why(self) -> None:
+        self.conn.execute("ALTER TABLE feed_items ADD COLUMN rank_why TEXT")
+
+    def _add_rank_why_column(self) -> None:
+        """v2: add rank_why unless it is there already (the API and the cron may race)."""
+        if "rank_why" in self._feed_item_columns():
+            return
+        try:
+            self._alter_add_rank_why()
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" in str(exc) and "rank_why" in self._feed_item_columns():
+                return
+            raise
 
     def _backfill_plain_text(self) -> None:
         """Rewrite any title/snippet still holding markup or HTML entities."""
@@ -167,30 +285,47 @@ class FeedStore:
             return 0
         now = datetime.now(UTC).isoformat()
         before = self._count()
-        self._run_many(
-            """INSERT INTO feed_items
-               (url, source_label, type, title, snippet, published_at, fetched_at, score, summary)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT(url) DO UPDATE SET
-                   score = excluded.score,
-                   fetched_at = excluded.fetched_at,
-                   title = excluded.title,
-                   snippet = excluded.snippet,
-                   published_at = excluded.published_at""",
+        columns = [
+            "url",
+            "source_label",
+            "type",
+            "title",
+            "snippet",
+            "published_at",
+            "fetched_at",
+            "score",
+            "summary",
+        ]
+        refreshed = ["score", "fetched_at", "title", "snippet", "published_at"]
+        rows = [
             [
-                (
-                    it.url,
-                    it.source_label,
-                    it.type,
-                    it.title,
-                    it.snippet,
-                    it.published_at,
-                    now,
-                    it.score,
-                    it.summary,
-                )
-                for it in items
-            ],
+                it.url,
+                it.source_label,
+                it.type,
+                it.title,
+                it.snippet,
+                it.published_at,
+                now,
+                it.score,
+                it.summary,
+            ]
+            for it in items
+        ]
+        # Degraded mode (a failed v2 migration) has no rank_why column; refreshes
+        # keep working without it (spec 006 Decision 6).
+        if self._has_rank_why:
+            columns.append("rank_why")
+            refreshed.append("rank_why")
+            for row, it in zip(rows, items, strict=True):
+                row.append(None if it.rank_why is None else json.dumps(it.rank_why))
+        placeholders = ", ".join("?" for _ in columns)
+        updates = ",\n                   ".join(f"{c} = excluded.{c}" for c in refreshed)
+        self._run_many(
+            f"""INSERT INTO feed_items ({", ".join(columns)})
+               VALUES ({placeholders})
+               ON CONFLICT(url) DO UPDATE SET
+                   {updates}""",
+            [tuple(row) for row in rows],
         )
         self.conn.commit()
         return self._count() - before
@@ -228,16 +363,41 @@ class FeedStore:
         rows = self._run("SELECT type, overview FROM feed_section_overviews").fetchall()
         return {str(row["type"]): str(row["overview"]) for row in rows}
 
+    def _select_items(self, where: str, params: tuple[Any, ...]) -> list[dict[str, Any]]:
+        """feed_items rows joined with their vote and save state (spec 006 Decision 7).
+
+        Each row also carries `vote` ("up" | "down" | None), `save_state`
+        ("saved" | "failed" | "pending" | "none"), `wiki_path` and `save_error`.
+        """
+        rows = self._run(
+            f"""SELECT fi.*,
+                       t.value AS vote,
+                       s.requested_at AS save_requested_at,
+                       s.completed_at AS save_completed_at,
+                       s.wiki_path AS wiki_path,
+                       s.error AS save_error
+                FROM feed_items fi
+                LEFT JOIN feed_signals t ON t.item_url = fi.url AND t.channel = 'thumb'
+                LEFT JOIN feed_saves s ON s.url = fi.url
+                {where}""",
+            params,
+        ).fetchall()
+        stale_before = (_now() - _SAVE_STALE_AFTER).isoformat()
+        out = []
+        for row in rows:
+            item = dict(row)
+            item["save_state"] = _save_state(item, stale_before)
+            del item["save_requested_at"], item["save_completed_at"]
+            out.append(item)
+        return out
+
     def get_recent(self, limit: int = 50) -> list[dict[str, Any]]:
-        """Newest refresh first, best-scoring within it.
+        """Newest refresh first, best-scoring within it, with vote and save state.
 
         Ordering by score alone would let a high-scoring item from an earlier run
         outrank everything fetched since, turning the feed into a museum.
         """
-        rows = self._run(
-            "SELECT * FROM feed_items ORDER BY fetched_at DESC, score DESC LIMIT ?", (limit,)
-        ).fetchall()
-        return [dict(row) for row in rows]
+        return self._select_items("ORDER BY fi.fetched_at DESC, fi.score DESC LIMIT ?", (limit,))
 
     def get_summarized_since(self, since_iso: str, limit: int = 50) -> list[dict[str, Any]]:
         """Summarized items from refreshes at or after `since_iso`.
@@ -269,17 +429,138 @@ class FeedStore:
         )
         self.conn.commit()
 
+    # --- Signals (spec 006) -----------------------------------------------------
+    # Each write is one `with self.conn:` transaction and deliberately skips the
+    # `_run` reconnect-and-retry: a reconnect would roll back half of a
+    # multi-statement write and then replay only the rest.
+
+    def get_item(self, item_id: int) -> dict[str, Any] | None:
+        """The row for `item_id`, shaped like a `get_recent` row; None if the id is unknown."""
+        rows = self._select_items("WHERE fi.id = ?", (item_id,))
+        return rows[0] if rows else None
+
+    def _snapshot_keywords(self, row: dict[str, Any]) -> list[str]:
+        """The config keywords the item matched at rank time, from its rank_why.
+
+        Empty for rows ranked before spec 006, malformed JSON, or degraded mode.
+        Never reads the vault config.
+        """
+        raw = row.get("rank_why")
+        if raw is None:
+            logger.info("FeedStore: no rank_why for %s; snapshotting no keywords", row["url"])
+            return []
+        try:
+            return [str(k["keyword"]) for k in json.loads(raw)["keywords"]]
+        except (ValueError, TypeError, KeyError):
+            logger.info("FeedStore: unreadable rank_why for %s; no keywords", row["url"])
+            return []
+
+    def _write_signal(
+        self, row: dict[str, Any], channel: SignalChannel, value: SignalValue
+    ) -> None:
+        """Upsert one signal row inside the caller's transaction."""
+        self.conn.execute(
+            _UPSERT_SIGNAL,
+            (
+                row["url"],
+                channel,
+                value,
+                row["source_label"],
+                json.dumps(self._snapshot_keywords(row)),
+                _now().isoformat(),
+            ),
+        )
+
+    def set_vote(self, item_id: int, vote: Literal["up", "down", "none"]) -> bool:
+        """Set or clear the thumb. False if the id is unknown.
+
+        One transaction; raises sqlite3.Error on DB failure. "none" deletes only
+        the thumb row and is a no-op when there is none.
+        """
+        row = self.get_item(item_id)
+        if row is None:
+            return False
+        with self.conn:
+            if vote == "none":
+                self.conn.execute(
+                    "DELETE FROM feed_signals WHERE item_url = ? AND channel = 'thumb'",
+                    (row["url"],),
+                )
+            else:
+                self._write_signal(row, "thumb", vote)
+        return True
+
+    def record_signal(self, item_id: int, channel: SignalChannel, value: SignalValue) -> None:
+        """Record one signal with the rank-time snapshot. An unknown id is a no-op."""
+        row = self.get_item(item_id)
+        if row is None:
+            logger.info("FeedStore: no item %d for a %s signal", item_id, channel)
+            return
+        with self.conn:
+            self._write_signal(row, channel, value)
+
     def mark_clicked(self, item_id: int) -> str | None:
-        """Record a click. Returns the item's URL, or None if the id is unknown."""
-        row = self._run("SELECT url FROM feed_items WHERE id = ?", (item_id,)).fetchone()
+        """Record a click. Returns the item's URL, or None if the id is unknown.
+
+        The first click stamps clicked_at and writes the click signal, in one
+        transaction; later clicks change nothing.
+        """
+        row = self.get_item(item_id)
         if row is None:
             return None
-        self._run(
-            "UPDATE feed_items SET clicked_at = ? WHERE id = ?",
-            (datetime.now(UTC).isoformat(), item_id),
-        )
-        self.conn.commit()
+        with self.conn:
+            self.conn.execute(
+                "UPDATE feed_items SET clicked_at = COALESCE(clicked_at, ?) WHERE id = ?",
+                (_now().isoformat(), item_id),
+            )
+            self._write_signal(row, "click", "click")
         return str(row["url"])
+
+    # --- Save claims (spec 006 Decision 4) ---------------------------------------
+    # Every lifecycle update is keyed on the claim token (its requested_at), so a
+    # late callback from a superseded claim changes nothing.
+
+    def claim_save(self, url: str, now_iso: str, page_exists: bool) -> SaveClaim:
+        """Claim `url` for a save job with one conditional upsert; exclusive across connections.
+
+        `page_exists` says whether a completed save's page is still in the vault.
+        Raises sqlite3.Error on DB failure.
+        """
+        stale_before = (datetime.fromisoformat(now_iso) - _SAVE_STALE_AFTER).isoformat()
+        with self.conn:
+            cursor = self.conn.execute(_CLAIM_SAVE, (url, now_iso, stale_before, int(page_exists)))
+            if cursor.rowcount == 1:
+                return SaveClaim(ok=True, token=now_iso)
+            row = self.conn.execute(
+                "SELECT completed_at, wiki_path FROM feed_saves WHERE url = ?", (url,)
+            ).fetchone()
+        if row is not None and row["completed_at"] is not None:
+            return SaveClaim(ok=False, token=None, reason="saved", wiki_path=row["wiki_path"])
+        return SaveClaim(ok=False, token=None, reason="in_progress")
+
+    def release_save(self, url: str, token: str) -> None:
+        """Drop a claim whose job never started."""
+        with self.conn:
+            self.conn.execute(
+                "DELETE FROM feed_saves WHERE url = ? AND requested_at = ?", (url, token)
+            )
+
+    def complete_save(self, url: str, token: str, wiki_path: str) -> None:
+        """Mark the claim saved at the vault-relative `wiki_path`."""
+        with self.conn:
+            self.conn.execute(
+                """UPDATE feed_saves SET completed_at = ?, wiki_path = ?, error = NULL
+                   WHERE url = ? AND requested_at = ?""",
+                (_now().isoformat(), wiki_path, url, token),
+            )
+
+    def fail_save(self, url: str, token: str, error: str) -> None:
+        """Record the job's error on the claim; it becomes retryable."""
+        with self.conn:
+            self.conn.execute(
+                "UPDATE feed_saves SET error = ? WHERE url = ? AND requested_at = ?",
+                (error, url, token),
+            )
 
     def prune_old(self, days: int = 30) -> int:
         """Delete items fetched more than `days` ago. Returns the number removed."""

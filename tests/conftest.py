@@ -1,6 +1,11 @@
 """Shared test fixtures."""
 
+import os
 from contextlib import contextmanager
+
+# Before the app is imported: its TrustedHostMiddleware reads this once, and FastAPI's
+# TestClient sends Host "testserver". Production never allows it.
+os.environ.setdefault("SECONDBRAIN_TRUSTED_HOSTS", '["127.0.0.1", "localhost", "testserver"]')
 
 import pytest
 from fastapi.testclient import TestClient

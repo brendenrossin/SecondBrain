@@ -21,6 +21,11 @@ class Settings(BaseSettings):
     # Server settings
     host: str = "127.0.0.1"
     port: int = 8000
+    # Host headers the API accepts (DNS-rebinding guard). The UI's Next proxy rewrites
+    # Host to 127.0.0.1:8000; tests add FastAPI's "testserver".
+    trusted_hosts: list[str] = ["127.0.0.1", "localhost"]
+    # The UI's origins: CORS, and the CSRF Origin fallback on the feed write endpoints.
+    ui_origins: list[str] = ["http://localhost:7860", "http://127.0.0.1:7860"]
     debug: bool = False
 
     # Vault settings

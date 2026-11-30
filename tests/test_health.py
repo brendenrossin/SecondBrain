@@ -13,7 +13,9 @@ async def test_health_returns_ok(tmp_path):
     mock_s.vault_path = tmp_path
     mock_s.data_path = tmp_path
     with patch("secondbrain.main.get_settings", return_value=mock_s):
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
             response = await client.get("/health")
 
     assert response.status_code == 200
@@ -26,7 +28,9 @@ async def test_health_returns_ok(tmp_path):
 
 async def test_root_returns_project_info():
     """Test that / returns project information."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
         response = await client.get("/")
 
     assert response.status_code == 200

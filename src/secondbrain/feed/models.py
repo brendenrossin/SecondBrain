@@ -1,6 +1,7 @@
 """Feed domain models (dataclasses — transient, not vault content)."""
 
 from dataclasses import dataclass, field
+from typing import Any
 
 
 @dataclass
@@ -28,6 +29,9 @@ class FeedItem:
     trust: float = 0.5
     score: float = 0.0
     summary: str | None = None
+    # Spec 006: the breakdown of `score`, set by rank_items —
+    # {"trust", "keywords": [{"keyword", "weight"}], "recency", "score"}. A stored contract.
+    rank_why: dict[str, Any] | None = None
 
 
 @dataclass

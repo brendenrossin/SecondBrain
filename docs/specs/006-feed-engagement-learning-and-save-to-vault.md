@@ -3,10 +3,10 @@ id: '006'
 title: Feed engagement learning and save to vault
 project: second-brain
 tier: standard
-status: Approved
-version: 0.3.1
+status: Implemented
+version: 0.3.3
 created: '2026-11-22'
-updated: '2026-11-22'
+updated: '2026-11-29'
 tags: []
 history:
 - status: Draft
@@ -24,6 +24,9 @@ history:
 - status: Approved
   date: '2026-11-22'
   note: gate passed
+- status: Implemented
+  date: '2026-11-29'
+  note: gate passed
 ---
 # 006 — Feed engagement learning and save to vault
 
@@ -40,6 +43,16 @@ ROADMAP ticket **FEED-2, slice 1 of 2**. Follow-on to FEED-1 (`docs/features/fee
 
 **v0.3.0** folds in the review round 2 findings. Brent chose controls on summarized items only, and
 going straight to spec-approve with no round 3.
+
+**Post-build (tri-review, 2026-11-29)**, beyond the plan:
+- Vote, click and save refuse browser requests marked `Sec-Fetch-Site: cross-site` or `same-site`
+  (403), because save takes no body and could otherwise be triggered from any page (CSRF).
+- A pending save with no job to poll (409 "in progress", a row loaded mid-save, or a job that
+  can't be polled) follows `GET /feed` until it settles. Polls stop after 15 minutes (the stale
+  window) or 3 failed feed polls, with a readable message.
+- Overlapping vote taps: only the latest request settles the toggle, and a failure reverts to
+  the last vote the server confirmed.
+- The fetcher (spec 009) gives a readable error for an empty page; ESPN answers 202 with no body.
 
 ## Intent
 I read the FEED-1 daily feed, but it has no way to hear back from me. Clicks don't help: I read the
@@ -203,6 +216,15 @@ flowchart LR
    5. `await to_thread(store.record_signal, id, "save", "save")`. **If this raises, the error is
       logged and the response still succeeds.** The job is running, and `feed_saves` is the
       authoritative record.
+   - *(Added at verify.)* With no `vault_path` configured, `page_exists` is True: nothing can be
+     checked, and treating a saved page as gone would let the claim reset it, the job then fail
+     to start, and the release delete the saved state.
+   - *(Added at verify.)* If `release_save` itself fails, that is logged and the original start
+     error is still returned. A failed job with an empty error is stored as
+     `"save failed (no error message)"`.
+   - *(Added at verify.)* The callback's DB write is retried on "locked"/"busy" (after 1, 2 and
+     4 s), so a daily-sync write lock can't leave a written page looking unsaved. The ingestion
+     task is held by a strong reference until it finishes, since the callback depends on it.
 
       Then the endpoint returns `WikiIngestResponse`, and the frontend polls the existing
       `GET /wiki/ingest/{job_id}` (`wikiIngestStatus`).
@@ -296,7 +318,9 @@ class SaveClaim:
     reason: Literal["saved", "in_progress"] | None = None
     wiki_path: str | None = None # set when reason == "saved"
 
-def get_item(self, item_id: int) -> dict[str, Any] | None: ...
+def get_item(self, item_id: int) -> dict[str, Any] | None:
+    """The same joined row as get_recent (vote, save_state, wiki_path, save_error), or None.
+    The save endpoint needs wiki_path to test whether a saved page still exists."""
 def set_vote(self, item_id: int, vote: Literal["up", "down", "none"]) -> bool:
     """False if the id is unknown. One transaction; raises sqlite3.Error on DB failure."""
 def mark_clicked(self, item_id: int) -> str | None:
@@ -357,10 +381,19 @@ false, matching `GET /feed`.
 - `POST /feed/{id}/save` returns `WikiIngestResponse`. Errors: 404, 409 (two details), 422, 500
   (as in Decision 4).
 - `GET /feed`: `FeedItemResponse` gains `vote`, `save_state`, `wiki_path`, `save_error` and `why`.
+- *(Added at verify.)* Vote, click and save also return **403** `"cross-site request refused"`
+  when `Sec-Fetch-Site` is anything but `same-origin`/`none`, or when it is absent and an
+  `Origin` is present that is not one of `settings.ui_origins` (CSRF: save takes no body, so a
+  cross-site page needs no preflight).
+- *(Added at verify.)* The whole API refuses any `Host` outside `settings.trusted_hosts`
+  (default `127.0.0.1`, `localhost`) with 400: a DNS-rebinding guard. The Next proxy rewrites
+  Host to `127.0.0.1:8000`, and tests add `testserver` through the environment.
 
 Frontend:
 - Add `vitest`, `jsdom` and `@testing-library/react` as devDependencies, plus an `npm test`
-  script.
+  script. *(Added at verify:* `@testing-library/dom` too, a required peer of RTL 16.*)*
+- *(Added at verify.)* `fetchJSON` throws `ApiError(status, body)` with a `detail` getter, so a
+  409's detail can be read; its message format is unchanged.
 - Rollout needs `npm run build` and a UI service restart.
 
 ## Acceptance Criteria
@@ -721,6 +754,16 @@ Feature: Feed row controls (vitest)
   but `spec_index` still shows it as Draft, and its file is untracked in the working tree. Its
   `tooling` lane would have changed the same rank formula. This spec assumes 005 does not ship.
 
+### Deferred from code review
+- Pending rows in feed mode each poll the whole `GET /feed` every 2 s; a per-item status endpoint or a shared poller would be lighter.
+- Row controls seed state from props once, so fresh feed data doesn't update a mounted row.
+- The client's `wikiRelative` and the server's `_vault_relative` can disagree on a vault path containing `/Wiki/`.
+- Migration DDL autocommits before `user_version` is set; harmless because the step is idempotent, but the comment overstates it.
+- A cancelled ingestion task (API shutdown) reaches the callback as FETCHING and is stored as "save failed (no error message)".
+- `_store_write` also wraps reads (`get_item`); the name misleads.
+- `trusted_hosts` is independent of `settings.host`, and `::1` can't be allowed (Starlette strips the port with `split(":")`).
+- The server may apply overlapping votes out of order; the UI shows the latest tap's reply.
+
 ## Files
 
 | File | Action | Note |
@@ -744,6 +787,14 @@ Feature: Feed row controls (vitest)
 | `tests/unit/feed/test_store_feed.py` | Update | signal semantics + atomicity, `SignalMachine`, claim concurrency/retry/stale/late-callback, migration (v0, v1, fresh, existing column, race, failure from v0/v1 + retry), upsert refreshes rank_why; `test_marks_the_database_migrated` and `test_fresh_database_is_marked_current` assert `== 2` |
 | `tests/test_feed_api.py` | Update | vote/click/save/GET scenarios; patch `secondbrain.api.wiki.start_ingestion_job`; settings cases set the cached settings |
 | `tests/test_wiki_api.py` | Update | callback scenarios; `/wiki/ingest` unchanged |
+| `src/secondbrain/config.py` | Update | *(verify)* `trusted_hosts`, `ui_origins` |
+| `src/secondbrain/main.py` | Update | *(verify)* `TrustedHostMiddleware`; CORS from `ui_origins` |
+| `tests/conftest.py` | Update | *(verify)* tests allow Host `testserver` |
+| `tests/test_health.py` | Update | *(verify)* client base URL `testserver` |
+| `tests/test_recall_api.py` | Update | *(verify)* client base URL `testserver` |
+| `docs/optimizations/feed-2-backlog.md` | New | tri-review deferred items |
+
+Build base: eda45b3bf13957f1cb12e768122fef3bd5b850ae
 
 ## Implementation Plan
 
@@ -758,53 +809,60 @@ Feature: Feed row controls (vitest)
 > - Full suite baseline: 1162 tests.
 
 ### Phase 0 — Tooling
-- [ ] 0.1 Add `hypothesis` to the `[dependency-groups] dev` group (`uv add --dev hypothesis`) — files: `pyproject.toml`, `uv.lock` — done when: `uv run python -c "import hypothesis"` exits 0.
-- [ ] 0.2 Add `vitest`, `jsdom` and `@testing-library/react` as devDependencies, a `"test": "vitest run"` script, and `vitest.config.ts` (jsdom env, `@/` alias) — files: `frontend/package.json`, `frontend/package-lock.json`, `frontend/vitest.config.ts` — done when: `npm test` in `frontend/` runs a throwaway smoke test green, and the smoke test is deleted afterwards.
+- [x] 0.1 Add `hypothesis` to the `[dependency-groups] dev` group (`uv add --dev hypothesis`) — files: `pyproject.toml`, `uv.lock` — done when: `uv run python -c "import hypothesis"` exits 0.
+- [x] 0.2 Add `vitest`, `jsdom` and `@testing-library/react` as devDependencies, a `"test": "vitest run"` script, and `vitest.config.ts` (jsdom env, `@/` alias) — files: `frontend/package.json`, `frontend/package-lock.json`, `frontend/vitest.config.ts` — done when: `npm test` in `frontend/` runs a throwaway smoke test green, and the smoke test is deleted afterwards.
 
 ### Phase 1 — Schema and migration (`stores/feed.py`)
-- [ ] 1.1 Tests first: the "Store migration" scenarios (v1 keeps `&amp;`, v0 both steps, fresh db at 2, existing column, duplicate-column race, failure outline from v0 and v1 + retry), and change `test_marks_the_database_migrated` / `test_fresh_database_is_marked_current` to `== 2` — files: `tests/unit/feed/test_store_feed.py` — done when: the new tests fail for the expected reason.
-- [ ] 1.2 Add `feed_signals` (with the channel↔value CHECK) and `feed_saves` to `_init_schema`. Make `_migrate` per-step, each step committing with its own `user_version`. Keep the v1 rollback. Add the v2 ALTER with the `table_info` guard and the duplicate-column handling, plus degraded-mode detection (`_has_rank_why`) — files: `src/secondbrain/stores/feed.py` — done when: the 1.1 tests pass and `tests/unit/feed/test_store_feed.py` is fully green.
+- [x] 1.1 Tests first: the "Store migration" scenarios (v1 keeps `&amp;`, v0 both steps, fresh db at 2, existing column, duplicate-column race, failure outline from v0 and v1 + retry), and change `test_marks_the_database_migrated` / `test_fresh_database_is_marked_current` to `== 2` — files: `tests/unit/feed/test_store_feed.py` — done when: the new tests fail for the expected reason.
+- [x] 1.2 Add `feed_signals` (with the channel↔value CHECK) and `feed_saves` to `_init_schema`. Make `_migrate` per-step, each step committing with its own `user_version`. Keep the v1 rollback. Add the v2 ALTER with the `table_info` guard and the duplicate-column handling, plus degraded-mode detection (`_has_rank_why`) — files: `src/secondbrain/stores/feed.py` — done when: the 1.1 tests pass and `tests/unit/feed/test_store_feed.py` is fully green.
 
 ### Phase 2 — rank_why (`feed/rank.py`, `feed/models.py`, `stores/feed.py`)
-- [ ] 2.1 Tests first: the "Scores are unchanged from FEED-1" golden test, "rank_why explains the score" (mixed-case `"Claude"`), the Properties `test_rank_why_reproduces_score` and `test_order_matches_feed1_oracle` — files: `tests/unit/feed/test_rank.py` — done when: they fail only because `rank_why` is missing.
-- [ ] 2.2 `FeedItem.rank_why`; `_score_with` also returns the breakdown (config keys verbatim, config order); `rank_items` attaches it with the score unchanged — files: `src/secondbrain/feed/models.py`, `src/secondbrain/feed/rank.py` — done when: the 2.1 tests and the existing `test_rank.py` pass.
-- [ ] 2.3 Tests first, then implementation: `add_items` writes `rank_why` JSON in the INSERT and the `ON CONFLICT` set, omitting it in degraded mode (scenario "A re-ranked item gets a fresh rank_why") — files: `src/secondbrain/stores/feed.py`, `tests/unit/feed/test_store_feed.py` — done when: that scenario and `tests/unit/feed/test_pipeline.py` are green.
+- [x] 2.1 Tests first: the "Scores are unchanged from FEED-1" golden test, "rank_why explains the score" (mixed-case `"Claude"`), the Properties `test_rank_why_reproduces_score` and `test_order_matches_feed1_oracle` — files: `tests/unit/feed/test_rank.py` — done when: they fail only because `rank_why` is missing.
+- [x] 2.2 `FeedItem.rank_why`; `_score_with` also returns the breakdown (config keys verbatim, config order); `rank_items` attaches it with the score unchanged — files: `src/secondbrain/feed/models.py`, `src/secondbrain/feed/rank.py` — done when: the 2.1 tests and the existing `test_rank.py` pass.
+- [x] 2.3 Tests first, then implementation: `add_items` writes `rank_why` JSON in the INSERT and the `ON CONFLICT` set, omitting it in degraded mode (scenario "A re-ranked item gets a fresh rank_why") — files: `src/secondbrain/stores/feed.py`, `tests/unit/feed/test_store_feed.py` — done when: that scenario and `tests/unit/feed/test_pipeline.py` are green.
 
 ### Phase 3 — Signals (`stores/feed.py`)
-- [ ] 3.1 Tests first: the store halves of the vote scenarios (snapshot + case, re-send keeps `created_at`, a change refreshes it and the snapshot, `none` keeps click and save rows, NULL rank_why → `[]` + INFO, atomic failure with a real connection fault), the click scenarios (first click only + snapshot, atomic failure), and `SignalMachine` with its planted-bug control — files: `tests/unit/feed/test_store_feed.py` — done when: they fail on the missing methods.
-- [ ] 3.2 Implement `get_item`, `set_vote`, `record_signal` and the changed `mark_clicked`, each as one `with self.conn:` transaction without `_run` retry, with the snapshot taken from `rank_why` — files: `src/secondbrain/stores/feed.py` — done when: the 3.1 tests pass, including the planted-bug control failing as designed.
+- [x] 3.1 Tests first: the store halves of the vote scenarios (snapshot + case, re-send keeps `created_at`, a change refreshes it and the snapshot, `none` keeps click and save rows, NULL rank_why → `[]` + INFO, atomic failure with a real connection fault), the click scenarios (first click only + snapshot, atomic failure), and `SignalMachine` with its planted-bug control — files: `tests/unit/feed/test_store_feed.py` — done when: they fail on the missing methods.
+- [x] 3.2 Implement `get_item`, `set_vote`, `record_signal` and the changed `mark_clicked`, each as one `with self.conn:` transaction without `_run` retry, with the snapshot taken from `rank_why` — files: `src/secondbrain/stores/feed.py` — done when: the 3.1 tests pass, including the planted-bug control failing as designed.
 
 ### Phase 4 — Save claims (`stores/feed.py`)
-- [ ] 4.1 Tests first: claim on a fresh url, claim over an error row (resets error/completed_at), the 14:59/15:00/16:00 stale outline, saved + page exists → `"saved"`, page gone → claimable, release/complete/fail keyed on the token, a late superseded callback changes nothing, `test_claim_save_is_exclusive_under_concurrency` (two stores, `Barrier(2)`, 50 rounds × 3 cases), and `get_recent`'s `save_state` mapping, including stale → `"failed"` — files: `tests/unit/feed/test_store_feed.py` — done when: they fail on the missing methods.
-- [ ] 4.2 Implement `SaveClaim`, `claim_save` (the single conditional upsert from Decision 4), `release_save`, `complete_save` (sets `error = NULL`) and `fail_save`, plus the `get_recent` joins (vote, save_state, wiki_path, save_error) — files: `src/secondbrain/stores/feed.py` — done when: the 4.1 tests pass, and the concurrency test passes 3 runs in a row.
+- [x] 4.1 Tests first: claim on a fresh url, claim over an error row (resets error/completed_at), the 14:59/15:00/16:00 stale outline, saved + page exists → `"saved"`, page gone → claimable, release/complete/fail keyed on the token, a late superseded callback changes nothing, `test_claim_save_is_exclusive_under_concurrency` (two stores, `Barrier(2)`, 50 rounds × 3 cases), and `get_recent`'s `save_state` mapping, including stale → `"failed"` — files: `tests/unit/feed/test_store_feed.py` — done when: they fail on the missing methods.
+- [x] 4.2 Implement `SaveClaim`, `claim_save` (the single conditional upsert from Decision 4), `release_save`, `complete_save` (sets `error = NULL`) and `fail_save`, plus the `get_recent` joins (vote, save_state, wiki_path, save_error) — files: `src/secondbrain/stores/feed.py` — done when: the 4.1 tests pass, and the concurrency test passes 3 runs in a row.
 
 ### Phase 5 — Ingestion callback and API
-- [ ] 5.1 Tests first: the "Ingestion job callback" scenarios (merged COMPLETE, a raise → FAILED "boom", a failing callback is logged and the job is still complete, `/wiki/ingest` unchanged) — files: `tests/test_wiki_api.py` — done when: they fail.
-- [ ] 5.2 Rename `_start_ingestion_job` → `start_ingestion_job(url, *, on_complete=None)`, with the callback in a `finally` via `asyncio.to_thread` and its exceptions logged. Update the `wiki_ingest` call site — files: `src/secondbrain/api/wiki.py` — done when: the 5.1 tests and all of `tests/test_wiki_api.py` pass.
-- [ ] 5.3 Response models: `FeedItemResponse` gains `vote`, `save_state`, `wiki_path`, `save_error`, `why`; add `FeedVoteRequest`. `_to_item` parses `rank_why` defensively — files: `src/secondbrain/models.py`, `src/secondbrain/api/feed.py` — done when: the "GET /feed returns vote, save state and why" and "Malformed or missing rank_why" API tests pass, alongside the existing `tests/test_feed_api.py`.
-- [ ] 5.4 Tests first, then implementation: `POST /feed/{id}/vote` and the changed click endpoint. Covers 404/422/500, `feed_enabled` 404s, the beacon-shaped click, the click DB-error 500, and `test_vote_click_save_never_load_feed_config` — files: `src/secondbrain/api/feed.py`, `tests/test_feed_api.py` — done when: those scenarios pass.
-- [ ] 5.5 Tests first, then implementation: `POST /feed/{id}/save` with the ordered flow (get_item → detect → page_exists → claim → `wiki.start_ingestion_job` on the loop → signal, which is logged if it fails), and the feed callback storing the vault-relative path. Covers every "Save to vault" API scenario, including the 500 outline (vault path, Anthropic key) and the 2-jobs retry. Patch `secondbrain.api.wiki.start_ingestion_job` — files: `src/secondbrain/api/feed.py`, `tests/test_feed_api.py` — done when: all "Save to vault" scenarios pass.
+- [x] 5.1 Tests first: the "Ingestion job callback" scenarios (merged COMPLETE, a raise → FAILED "boom", a failing callback is logged and the job is still complete, `/wiki/ingest` unchanged) — files: `tests/test_wiki_api.py` — done when: they fail.
+- [x] 5.2 Rename `_start_ingestion_job` → `start_ingestion_job(url, *, on_complete=None)`, with the callback in a `finally` via `asyncio.to_thread` and its exceptions logged. Update the `wiki_ingest` call site — files: `src/secondbrain/api/wiki.py` — done when: the 5.1 tests and all of `tests/test_wiki_api.py` pass.
+- [x] 5.3 Response models: `FeedItemResponse` gains `vote`, `save_state`, `wiki_path`, `save_error`, `why`; add `FeedVoteRequest`. `_to_item` parses `rank_why` defensively — files: `src/secondbrain/models.py`, `src/secondbrain/api/feed.py` — done when: the "GET /feed returns vote, save state and why" and "Malformed or missing rank_why" API tests pass, alongside the existing `tests/test_feed_api.py`.
+- [x] 5.4 Tests first, then implementation: `POST /feed/{id}/vote` and the changed click endpoint. Covers 404/422/500, `feed_enabled` 404s, the beacon-shaped click, the click DB-error 500, and `test_vote_click_save_never_load_feed_config` — files: `src/secondbrain/api/feed.py`, `tests/test_feed_api.py` — done when: those scenarios pass.
+- [x] 5.5 Tests first, then implementation: `POST /feed/{id}/save` with the ordered flow (get_item → detect → page_exists → claim → `wiki.start_ingestion_job` on the loop → signal, which is logged if it fails), and the feed callback storing the vault-relative path. Covers every "Save to vault" API scenario, including the 500 outline (vault path, Anthropic key) and the 2-jobs retry. Patch `secondbrain.api.wiki.start_ingestion_job` — files: `src/secondbrain/api/feed.py`, `tests/test_feed_api.py` — done when: all "Save to vault" scenarios pass.
 
 ### Phase 6 — Frontend
-- [ ] 6.1 Types and API client: `FeedItem` fields; `voteFeedItem`, `saveFeedItem`; `recordFeedClick(id, nav)` via sendBeacon as a method, with the keepalive-fetch fallback on missing/false/throw. Test it in `api.test.ts` (the branches, `this` binding, a throw) — files: `frontend/src/lib/types.ts`, `frontend/src/lib/api.ts`, `frontend/src/lib/api.test.ts` — done when: `npm test` is green for `api.test.ts`.
-- [ ] 6.2 `FeedLink` gets the optional `item` prop. The row becomes a container: anchor plus sibling 👍/👎/💾/why, optimistic toggle with revert, re-tap → `none`, save states including handling the 409, and the why disclosure. Only `FeedBlock`'s summarized sections pass `item`; `feed/page.tsx` stays unchanged. Write `FeedBlock.test.tsx` covering every "Feed row controls" scenario — files: `frontend/src/components/feed/FeedBlock.tsx`, `frontend/src/components/feed/FeedBlock.test.tsx` — done when: `npm test` is green, and `npm run build` and `npm run lint` succeed.
+- [x] 6.1 Types and API client: `FeedItem` fields; `voteFeedItem`, `saveFeedItem`; `recordFeedClick(id, nav)` via sendBeacon as a method, with the keepalive-fetch fallback on missing/false/throw. Test it in `api.test.ts` (the branches, `this` binding, a throw) — files: `frontend/src/lib/types.ts`, `frontend/src/lib/api.ts`, `frontend/src/lib/api.test.ts` — done when: `npm test` is green for `api.test.ts`.
+- [x] 6.2 `FeedLink` gets the optional `item` prop. The row becomes a container: anchor plus sibling 👍/👎/💾/why, optimistic toggle with revert, re-tap → `none`, save states including handling the 409, and the why disclosure. Only `FeedBlock`'s summarized sections pass `item`; `feed/page.tsx` stays unchanged. Write `FeedBlock.test.tsx` covering every "Feed row controls" scenario — files: `frontend/src/components/feed/FeedBlock.tsx`, `frontend/src/components/feed/FeedBlock.test.tsx` — done when: `npm test` is green, and `npm run build` and `npm run lint` succeed.
 
 ### Phase 7 — Docs
-- [ ] 7.1 FEED-2 ROADMAP row: slice 1 = spec 006, slice 2 = a future spec after the day-28 check (ADR-013) — files: `docs/ROADMAP.md` — done when: the row is updated and `git diff --stat` shows only that file for this step.
+- [x] 7.1 FEED-2 ROADMAP row: slice 1 = spec 006, slice 2 = a future spec after the day-28 check (ADR-013) — files: `docs/ROADMAP.md` — done when: the row is updated and `git diff --stat` shows only that file for this step.
 
 ### Verification
-- [ ] ruff clean: `uv run ruff check src tests` and `uv run ruff format --check src tests`.
-- [ ] mypy clean on the touched modules (`make typecheck`).
-- [ ] The full pytest suite is green: `uv run python -m pytest -q` (paste the summary line; expect ≥ 1162 + new).
-- [ ] Frontend: `npm test`, `npm run lint` and `npm run build` are green in `frontend/`.
-- [ ] Import smoke test: `uv run python -c "from secondbrain.stores.feed import FeedStore, SaveClaim; from secondbrain.api.wiki import start_ingestion_job"`.
-- [ ] Live migration check: back up the live db (`cp data/feed.db data/feed.db.bak-006`), then open it with `uv run python -c "from pathlib import Path; from secondbrain.stores.feed import FeedStore; s=FeedStore(Path('data/feed.db')); s.get_recent(1); print(s.conn.execute('PRAGMA user_version').fetchone()[0])"`. It prints `2`.
+- [x] ruff clean: `uv run ruff check src tests` and `uv run ruff format --check src tests`.
+- [x] mypy clean on the touched modules (`make typecheck`).
+- [x] The full pytest suite is green: `uv run python -m pytest -q` (paste the summary line; expect ≥ 1162 + new).
+- [x] Frontend: `npm test`, `npm run lint` and `npm run build` are green in `frontend/`.
+- [x] Import smoke test: `uv run python -c "from secondbrain.stores.feed import FeedStore, SaveClaim; from secondbrain.api.wiki import start_ingestion_job"`.
+- [x] Live migration check: back up the live db (`cp data/feed.db data/feed.db.bak-006`), then open it with `uv run python -c "from pathlib import Path; from secondbrain.stores.feed import FeedStore; s=FeedStore(Path('data/feed.db')); s.get_recent(1); print(s.conn.execute('PRAGMA user_version').fetchone()[0])"`. It prints `2`.
 
 ### Rollout
-- [ ] R.1 Restart the API (launchd unload/kill/load per MEMORY.md); `curl -s http://localhost:8000/health` returns ok.
-- [ ] R.2 Rebuild and restart the UI (`npm run build`, then launchd unload/kill/load); `curl` on `:7860` returns 200.
-- [ ] R.3 Manual QA on the phone over Tailscale: vote on one item, then reload and check the vote is still lit; save one item, see Saved · `Wiki/…`, and check the page exists in the vault; a second tap shows Saved with no new job (`GET /wiki/ingest` not called again).
-- [ ] R.4 Put the day-28 check on the calendar (rollout date + 28 days) with the SQL from Risks.
+- [x] R.1 Restart the API (launchd unload/kill/load per MEMORY.md); `curl -s http://localhost:8000/health` returns ok.
+- [x] R.2 Rebuild and restart the UI (`npm run build`, then launchd unload/kill/load); `curl` on `:7860` returns 200.
+- [x] R.3 Manual QA on the phone over Tailscale: vote on one item, then reload and check the vote is still lit; save one item, see Saved · `Wiki/…`, and check the page exists in the vault; a second tap shows Saved with no new job (`GET /wiki/ingest` not called again).
+  - 2026-11-29: run on the Mac through the :7860 proxy. The vote persisted with its keyword
+    snapshot. Saving item 14154 (simonwillison.net) gave Saved · `Wiki/release-datasette-charts-04a0.md`
+    and the page is in the vault. A second tap got 409 "already saved to …" with no job. An ESPN save
+    failed (202 with an empty body) and offered Retry. Brent saw the lit vote and the failed row on
+    the phone. Cost about $0.013.
+- [x] R.4 Put the day-28 check on the calendar (rollout date + 28 days) with the SQL from Risks.
+  - Brent captured it in SecondBrain as a task (`Inbox/capture_2026-11-30_002412.md`) instead of a
+    calendar event. Due 2026-12-26.
 
 ### Key decisions
 | Decision | Rationale |

@@ -14,6 +14,7 @@ import type {
   TaskCategory,
   TaskUpdateRequest,
   FeedResponse,
+  FeedVote,
   CostSummaryResponse,
   DailyCostsResponse,
   AdminStatsResponse,
@@ -25,6 +26,30 @@ import type {
 } from "./types";
 
 const BASE = "/api/v1";
+
+/** A non-2xx response. `detail` is FastAPI's error detail when the body had one. */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly body: string
+  ) {
+    super(`API error ${status}: ${body}`);
+    this.name = "ApiError";
+  }
+
+  get detail(): string | undefined {
+    try {
+      const parsed: unknown = JSON.parse(this.body);
+      if (parsed && typeof parsed === "object" && "detail" in parsed) {
+        const { detail } = parsed as { detail: unknown };
+        return typeof detail === "string" ? detail : undefined;
+      }
+    } catch {
+      // not JSON
+    }
+    return undefined;
+  }
+}
 
 async function fetchJSON<T>(
   url: string,
@@ -40,7 +65,7 @@ async function fetchJSON<T>(
     });
     if (!res.ok) {
       const text = await res.text().catch(() => "");
-      throw new Error(`API error ${res.status}: ${text}`);
+      throw new ApiError(res.status, text);
     }
     return res.json();
   } finally {
@@ -207,9 +232,46 @@ export async function getFeed(): Promise<FeedResponse> {
   return fetchJSON(`${BASE}/feed`);
 }
 
-/** Fire-and-forget: a failed click record must never block opening the link. */
-export function recordFeedClick(itemId: number): void {
-  void fetch(`${BASE}/feed/${itemId}/click`, { method: "POST" }).catch(() => {});
+/**
+ * Fire-and-forget: a failed click record must never block opening the link.
+ * Prefers sendBeacon, which survives the page navigating away; falls back to a
+ * keepalive fetch when beacon is missing, refuses (returns false) or throws.
+ */
+export function recordFeedClick(
+  itemId: number,
+  nav: Pick<Navigator, "sendBeacon"> | undefined = typeof navigator === "undefined"
+    ? undefined
+    : navigator
+): void {
+  const url = `${BASE}/feed/${itemId}/click`;
+  try {
+    // Called as a method so `this` stays bound to the navigator.
+    if (typeof nav?.sendBeacon === "function" && nav.sendBeacon(url)) return;
+  } catch {
+    // fall through to fetch
+  }
+  try {
+    void fetch(url, { method: "POST", keepalive: true }).catch(() => {});
+  } catch {
+    // never propagate
+  }
+}
+
+/** Set 👍/👎, or clear it with "none". Resolves to the vote now stored. */
+export async function voteFeedItem(
+  itemId: number,
+  vote: FeedVote | "none"
+): Promise<{ vote: FeedVote | null }> {
+  return fetchJSON(`${BASE}/feed/${itemId}/vote`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ vote }),
+  });
+}
+
+/** Start a save-to-vault job; poll it with `wikiIngestStatus`. 409 = saved or in progress. */
+export async function saveFeedItem(itemId: number): Promise<WikiIngestResponse> {
+  return fetchJSON(`${BASE}/feed/${itemId}/save`, { method: "POST" });
 }
 
 // --- Index ---

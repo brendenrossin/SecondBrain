@@ -3,6 +3,7 @@
 import math
 import re
 from datetime import UTC, datetime
+from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from secondbrain.feed.models import FeedItem
@@ -71,26 +72,38 @@ def recency_decay(published_ts_or_iso: float | str | None, now_ts: float) -> flo
     return math.pow(0.5, max(0.0, age_hours) / _RECENCY_HALFLIFE_HOURS)
 
 
-def _interest_patterns(interests: dict[str, float]) -> list[tuple[re.Pattern[str], float]]:
-    """Compile once per ranking pass. Word-bounded so "rag" doesn't match
-    "storage" and "eval" doesn't match "medieval"."""
+def _interest_patterns(interests: dict[str, float]) -> list[tuple[str, re.Pattern[str], float]]:
+    """Compile once per ranking pass, in config order, keeping each key verbatim.
+
+    Word-bounded so "rag" doesn't match "storage" and "eval" doesn't match "medieval".
+    """
     return [
-        (re.compile(rf"\b{re.escape(kw.lower())}\b"), weight)
+        (kw, re.compile(rf"\b{re.escape(kw.lower())}\b"), weight)
         for kw, weight in interests.items()
         if kw.strip()
     ]
 
 
 def score_item(item: FeedItem, interests: dict[str, float], now_ts: float) -> float:
-    return _score_with(item, _interest_patterns(interests), now_ts)
+    score, _why = _score_with(item, _interest_patterns(interests), now_ts)
+    return score
 
 
 def _score_with(
-    item: FeedItem, patterns: list[tuple[re.Pattern[str], float]], now_ts: float
-) -> float:
+    item: FeedItem, patterns: list[tuple[str, re.Pattern[str], float]], now_ts: float
+) -> tuple[float, dict[str, Any]]:
+    """The score and its breakdown: score = trust * (1 + sum of weights) * recency."""
     haystack = f"{item.title} {item.snippet}".lower()
-    interest_match = 1.0 + sum(w for pattern, w in patterns if pattern.search(haystack))
-    return item.trust * interest_match * recency_decay(item.published_at, now_ts)
+    matched = [(kw, w) for kw, pattern, w in patterns if pattern.search(haystack)]
+    recency = recency_decay(item.published_at, now_ts)
+    score = item.trust * (1.0 + sum(w for _, w in matched)) * recency
+    why = {
+        "trust": item.trust,
+        "keywords": [{"keyword": kw, "weight": w} for kw, w in matched],
+        "recency": recency,
+        "score": score,
+    }
+    return score, why
 
 
 def rank_items(
@@ -99,7 +112,7 @@ def rank_items(
     now = now_ts if now_ts is not None else datetime.now(UTC).timestamp()
     patterns = _interest_patterns(interests)
     for it in items:
-        it.score = _score_with(it, patterns, now)
+        it.score, it.rank_why = _score_with(it, patterns, now)
     return sorted(items, key=lambda i: i.score, reverse=True)
 
 
