@@ -3,7 +3,7 @@ id: '010'
 title: Radar page and brief line (FEED-6)
 project: second-brain
 tier: standard
-status: Review
+status: Approved
 version: 0.3.0
 created: '2026-11-29'
 updated: '2026-11-29'
@@ -19,6 +19,9 @@ history:
   date: '2026-11-29'
   note: gate passed
 - status: Review
+  date: '2026-11-29'
+  note: gate passed
+- status: Approved
   date: '2026-11-29'
   note: gate passed
 ---
@@ -1141,3 +1144,128 @@ adds it, and this branch doesn't couple to that. The input spaces are small and 
 | `frontend/package-lock.json` | Update | byte-identical to PR #28 (Design §8) |
 | `frontend/vitest.config.ts` | New | byte-identical to PR #28 (Design §8) |
 | `docs/ROADMAP.md` | Update | FEED-6 status; solo/work tags note |
+
+## Implementation Plan
+> **Status:** Approved — ready to execute.
+>
+> **Executor notes:**
+> - Work only in `~/code/second-brain-feed6` (branch `feat/feed-6-radar`). Never touch
+>   `~/code/second-brain`, and don't restart SecondBrain's launchd services.
+> - Tests use `tmp_path` and `httpx.MockTransport` only; never the live Radar, db or vault.
+> - Always run `uv run python -m pytest`.
+> - Stage files by name.
+> - Frontend checks: `cd frontend && npx vitest run`, `npm run lint` and `npm run build`. Never
+>   put CSS outside `@layer` in `globals.css`.
+> - Run code-simplifier before each phase commit.
+
+### Phase 1 — Settings and test isolation
+- [ ] 1.1 Add `radar_enabled=False`, `radar_origin` and the loopback validator to `config.py`;
+  add both variables to `.env.example`. Tests: every origin scenario in `tests/test_radar_config.py`.
+  — files: `src/secondbrain/config.py`, `.env.example`, `tests/test_radar_config.py`
+  — done when: `uv run python -m pytest tests/test_radar_config.py -q` passes.
+- [ ] 1.2 Add the autouse conftest fixture (setenv false, `get_settings.cache_clear()` before and
+  after, `make_client` patched to a disabled client; the patch target is created in 2.4, so guard
+  it with `raising=False` until then). Add "the test environment never enables Radar".
+  — files: `tests/conftest.py`, `tests/test_radar_config.py`
+  — done when: the full suite (`uv run python -m pytest -q`) is green, with the same pass count
+  as main plus the new tests.
+
+### Phase 2 — Radar models, client and contract
+- [ ] 2.1 Copy Radar's `docs/api/v1.schema.json` to `tests/fixtures/radar/`. Add `radar/models.py`
+  with the v1 mirrors, loose history and untrusted models, `RadarState`, `RadarResult`, and the
+  response models.
+  — files: `src/secondbrain/radar/__init__.py`, `src/secondbrain/radar/models.py`,
+  `tests/fixtures/radar/v1.schema.json`
+  — done when: `uv run python -c "import secondbrain.radar.models"` succeeds and ruff is clean.
+- [ ] 2.2 Add `radar/contract.py: check_contract` plus every contract scenario.
+  — files: `src/secondbrain/radar/contract.py`, `tests/test_radar_contract.py`
+  — done when: `uv run python -m pytest tests/test_radar_contract.py -q` passes, and the drift
+  cases fail when the check is stubbed to `return []`.
+- [ ] 2.3 Add `radar/client.py`: `RadarClient`, the status-first mapping, `for_page`/`for_brief`
+  and the context manager. Write the client scenarios first, plus the status/body matrix and the
+  request-error table.
+  — files: `src/secondbrain/radar/client.py`, `tests/test_radar_client.py`
+  — done when: `uv run python -m pytest tests/test_radar_client.py -q` passes.
+
+### Phase 3 — Brief line, briefing and digest
+- [ ] 3.1 Add `radar/line.py`: `format_radar_line` with the sum table and segment scenarios, then
+  `make_client` and `radar_summary` with the complete-run, freshness, missing-stage, since,
+  logging and never-raises scenarios.
+  — files: `src/secondbrain/radar/line.py`, `tests/test_radar_line.py`
+  — done when: `uv run python -m pytest tests/test_radar_line.py -q` passes.
+- [ ] 3.2 Wire it in:
+  - `BriefingResponse.radar_line` and `radar_changes`;
+  - `_build_briefing` calls `radar_summary`;
+  - `_build_digest` adds the segment without changing count.
+
+  Add the briefing, cache, digest and latency-regression scenarios.
+  — files: `src/secondbrain/models.py`, `src/secondbrain/api/briefing.py`, `tests/test_radar_line.py`
+  — done when: `uv run python -m pytest tests/test_radar_line.py tests/test_briefing_api.py tests/test_digest_api.py tests/test_briefing.py tests/test_digest.py tests/test_api_latency.py -q`
+  passes.
+
+### Phase 4 — Proxy routes
+- [ ] 4.1 Add the `get_radar_client` yield dependency, and `api/radar.py` with the
+  `radar_page`/`radar_tool` orchestrators, both routes, `_now()` and the slug check. Register the
+  router in `main.py`. Add every route scenario.
+  — files: `src/secondbrain/api/dependencies.py`, `src/secondbrain/api/radar.py`,
+  `src/secondbrain/main.py`, `tests/test_radar_api.py`
+  — done when: `uv run python -m pytest tests/test_radar_api.py -q` passes.
+- [ ] 4.2 Run the backend phase gate: `uv run ruff check .`, `uv run mypy src`, then the full
+  `uv run python -m pytest -q`. Simplify, then commit phases 1–4.
+  — done when: all three are clean and green, with the summary pasted.
+
+### Phase 5 — Frontend
+- [ ] 5.1 Bring in vitest. Rebase if PR #28 has merged; otherwise check out PR #28's
+  `frontend/package.json`, `package-lock.json` and `vitest.config.ts` byte-identical, then run
+  `npm ci`.
+  — files: `frontend/package.json`, `frontend/package-lock.json`, `frontend/vitest.config.ts`
+  — done when: `git diff origin/feat/006-feed-2-slice-1 -- frontend/package.json frontend/package-lock.json frontend/vitest.config.ts`
+  is empty, and `npx vitest run` exits 0.
+- [ ] 5.2 Add `lib/radar.ts` (types, own `fetchJSON`, fetchers, `BriefingRadarFields`) and
+  `RadarLine.tsx`, then mount it in `MorningBriefing.tsx`. Tests: the RadarLine and mount
+  scenarios.
+  — files: `frontend/src/lib/radar.ts`, `frontend/src/components/radar/RadarLine.tsx`,
+  `frontend/src/components/radar/RadarLine.test.tsx`,
+  `frontend/src/components/briefing/MorningBriefing.tsx`
+  — done when: `npx vitest run src/components/radar/RadarLine.test.tsx` passes.
+- [ ] 5.3 Build the page, `RadarStateNotice`, `RadarWeek` and `RadarTools` (filters, Load more,
+  bad-cursor handling, detail card), and the `/radar` route. Tests: every page scenario,
+  including the safety and static checks.
+  — files: `frontend/src/app/(dashboard)/radar/page.tsx`, `frontend/src/components/radar/*.tsx`,
+  `frontend/src/components/radar/Radar.test.tsx`
+  — done when: `npx vitest run src/components/radar` passes.
+- [ ] 5.4 Add the nav entries to Sidebar and MobileNav, plus the nav tests.
+  — files: `frontend/src/components/layout/Sidebar.tsx`,
+  `frontend/src/components/layout/MobileNav.tsx`,
+  `frontend/src/components/layout/Nav.test.tsx`
+  — done when: `npx vitest run src/components/layout` passes.
+- [ ] 5.5 Run the frontend phase gate: `npx vitest run`, `npm run lint` and `npm run build`.
+  Simplify, then commit phase 5.
+  — done when: all three exit 0, with the output pasted.
+
+### Phase 6 — Docs
+- [ ] 6.1 Update the ROADMAP FEED-6 row (In progress → PR, with the solo/work tags note) and the
+  CLAUDE.md env var list.
+  — files: `docs/ROADMAP.md`, `CLAUDE.md`
+  — done when: `git diff --stat` shows both, and the row cites spec 010 and ADR-015.
+
+### Verification
+- [ ] ruff clean (`uv run ruff check .`)
+- [ ] mypy clean (`uv run mypy src`)
+- [ ] pytest green (`uv run python -m pytest -q`; paste the summary line)
+- [ ] vitest, lint and build green
+- [ ] Import smoke test: `uv run python -c "import secondbrain.radar.client, secondbrain.radar.line, secondbrain.radar.contract, secondbrain.api.radar"`
+- [ ] Live read-only smoke test against the running Radar, outside pytest. Build
+  `RadarClient.for_page(Settings(radar_enabled=True))`, call `health()` and `list_tools()`, and
+  run `radar_summary` once. Record the states and the line (no writes).
+
+### Key decisions
+| Decision | Rationale |
+|---|---|
+| Compatibility = `/v1` path + validation; `schema_version >= 1` | `schema_version` is Radar's DB migration level (ADR-015) |
+| Radar is a digest segment, never `count` | No stateless "exactly once" exists; Brent chose it (ADR-015) |
+| Brief line = latest complete run, under 26 h | Avoids partial counts mid-run; a status, not a notification |
+| Health called once per orchestrator | One request, no race between checks |
+| Separate `lib/radar.ts`, vitest byte-identical to PR #28 | Clean merge with PR #28 |
+| Parametrized tables instead of Hypothesis | No dependency coupling to PR #28 |
+| Radar off by default, conftest forces it off | Cloners and the test suite never reach a live Radar |
