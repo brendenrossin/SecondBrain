@@ -133,39 +133,20 @@ describe("Radar page", () => {
     for (const text of ["harness", "hot", "trial"]) expect(within(row).getByText(text)).toBeTruthy();
   });
 
-  it("renders null values as placeholders", async () => {
-    await renderPage(page({ tools: [tool({ maturity: null, my_call: null, kind: null })] }));
-    const row = screen.getByRole("button", { name: /Orca/ });
-    expect(within(row).getByText("unknown")).toBeTruthy();
-    expect(within(row).getAllByText("—")).toHaveLength(2);
-  });
-
-  it("groups the last 7 days of changes", async () => {
-    const herder = tool({ slug: "herder", name: "Herder" });
-    await renderPage(
-      page({ week: week({ new: [herder], jumps: [{ tool: tool(), from_level: "hot", to_level: "established", at: "x" }] }) })
-    );
-    const section = screen.getByRole("heading", { name: "Last 7 days" }).closest("section")!;
-    expect(within(section).getByText("Herder")).toBeTruthy();
-    expect(within(section).getByText("Orca → established")).toBeTruthy();
-    expect(within(section).getByText("New")).toBeTruthy();
-    expect(within(section).getByText("Jumps")).toBeTruthy();
-  });
-
   it("hides an empty week", async () => {
     await renderPage(page({ week: week() }));
-    expect(screen.queryByRole("heading", { name: "Last 7 days" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "New & moving" })).toBeNull();
   });
 
   it("shows a short notice for a failed week, and still the tools", async () => {
     await renderPage(page({ week: null, week_detail: "non-JSON body from /v1/changes" }));
-    expect(screen.getByText(/Last 7 days couldn.t be loaded/)).toBeTruthy();
+    expect(screen.getByText(/New & moving couldn.t be loaded/)).toBeTruthy();
     expect(screen.getByRole("button", { name: /Orca/ })).toBeTruthy();
   });
 
   it.each([
-    ["maturity chip", () => fireEvent.click(screen.getByRole("button", { name: "rising" })), "maturity=rising"],
-    ["my-call chip", () => fireEvent.click(screen.getByRole("button", { name: "trial", pressed: false })), "status=trial"],
+    ["maturity dropdown", () => fireEvent.change(screen.getByLabelText("Maturity"), { target: { value: "rising" } }), "maturity=rising"],
+    ["my-call dropdown", () => fireEvent.change(screen.getByLabelText("My call"), { target: { value: "trial" } }), "status=trial"],
     ["kind dropdown", () => fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "harness" } }), "kind=harness"],
     [
       "search",
@@ -185,50 +166,66 @@ describe("Radar page", () => {
 
   it("combines filters", async () => {
     await renderPage();
-    fireEvent.click(screen.getByRole("button", { name: "rising" }));
+    fireEvent.change(screen.getByLabelText("Maturity"), { target: { value: "rising" } });
     await waitFor(() => expect(lastPageCall()).toContain("maturity=rising"));
-    fireEvent.click(screen.getByRole("button", { name: "trial", pressed: false }));
+    fireEvent.change(screen.getByLabelText("My call"), { target: { value: "trial" } });
     await waitFor(() => expect(lastPageCall()).toContain("status=trial"));
     expect(lastPageCall()).toContain("maturity=rising");
   });
 
-  it("keeps the filters on Load more and appends", async () => {
+  it("keeps the filters when Next fetches Radar's next batch into a short page", async () => {
     onPage((url) =>
       url.includes("cursor=c1")
         ? { body: page({ tools: [tool({ slug: "two", name: "Second" })], week: null, next_cursor: null }) }
         : { body: page({ next_cursor: "c1" }) }
     );
     render(<RadarPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "hot", pressed: false }));
+    await screen.findByLabelText("Maturity");
+    fireEvent.change(screen.getByLabelText("Maturity"), { target: { value: "hot" } });
     await waitFor(() => expect(lastPageCall()).toContain("maturity=hot"));
-    fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Next/ }));
     await screen.findByRole("button", { name: /Second/ });
     expect(lastPageCall()).toContain("maturity=hot");
     expect(lastPageCall()).toContain("cursor=c1");
-    const rows = screen.getAllByRole("button", { expanded: false });
-    expect(rows.map((r) => r.textContent)).toEqual(expect.arrayContaining([expect.stringContaining("Orca")]));
-    const names = rows.map((r) => r.textContent ?? "");
-    expect(names.findIndex((n) => n.includes("Orca"))).toBeLessThan(names.findIndex((n) => n.includes("Second")));
+    // Page 1 had room, so the fetched row fills it rather than opening an empty page 2.
+    expect(screen.getByRole("button", { name: /Orca/ })).toBeTruthy();
+    // Everything now fits on page 1 and Radar has no more, so the pager goes away.
+    expect(screen.queryByRole("navigation", { name: "Pages" })).toBeNull();
   });
 
-  it("replaces the rows when a filter changes after Load more", async () => {
+  it("pages ten rows at a time with Prev and Next", async () => {
+    const many = Array.from({ length: 23 }, (_, i) => tool({ slug: `t${i}`, name: `Tool${i}` }));
+    await renderPage(page({ tools: many }));
+    expect(screen.getAllByTestId("radar-row")).toHaveLength(10);
+    expect(screen.getByText("1–10 of 23")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Next/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Next/ }));
+    expect(screen.getAllByTestId("radar-row")).toHaveLength(3);
+    expect(screen.getByText("21–23 of 23")).toBeTruthy();
+    expect((screen.getByRole("button", { name: /Next/ }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: /Prev/ }));
+    expect(screen.getByRole("button", { name: /Tool10/ })).toBeTruthy();
+    expect(calls.filter((u) => u.includes("cursor="))).toHaveLength(0);
+  });
+
+  it("replaces the rows and returns to page 1 when a filter changes after paging", async () => {
     onPage((url) => {
       if (url.includes("maturity=established")) return { body: page({ tools: [tool({ slug: "z", name: "Zed" })] }) };
       if (url.includes("cursor=c1")) return { body: page({ tools: [tool({ slug: "two", name: "Second" })], next_cursor: null }) };
       return { body: page({ next_cursor: "c1" }) };
     });
     render(<RadarPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Next/ }));
     await screen.findByRole("button", { name: /Second/ });
-    fireEvent.click(screen.getByRole("button", { name: "established" }));
+    fireEvent.change(screen.getByLabelText("Maturity"), { target: { value: "established" } });
     await screen.findByRole("button", { name: /Zed/ });
     expect(screen.queryByRole("button", { name: /Orca/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Second/ })).toBeNull();
   });
 
-  it("shows no Load more without a cursor", async () => {
+  it("shows no pager when everything fits on one page", async () => {
     await renderPage(page({ next_cursor: null }));
-    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "Pages" })).toBeNull();
   });
 
   it("keeps the rows and offers a reload on a bad cursor", async () => {
@@ -238,11 +235,11 @@ describe("Radar page", () => {
         : { body: page({ next_cursor: "c1" }) }
     );
     render(<RadarPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Next/ }));
     await screen.findByText("invalid cursor; reload the page");
     expect(screen.getByRole("button", { name: /Orca/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Reload" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Next/ })).toBeNull();
   });
 
   it("expands a row into the detail card", async () => {
@@ -324,6 +321,163 @@ describe("Radar page", () => {
   });
 });
 
+describe("Radar page UI polish (spec 011)", () => {
+  const named = (n: number) => Array.from({ length: n }, (_, i) => tool({ slug: `t${i}`, name: `Tool${i}` }));
+
+  it("shows the last 7 days as a compact chip strip with +N more", async () => {
+    await renderPage(page({ week: week({ new: named(12) }) }));
+    expect(screen.getAllByTestId("radar-week-chip")).toHaveLength(10);
+    fireEvent.click(screen.getByRole("button", { name: "+2 more" }));
+    expect(screen.getAllByTestId("radar-week-chip")).toHaveLength(12);
+    expect(screen.getByRole("button", { name: "Show less" })).toBeTruthy();
+  });
+
+  it("shows every chip and no toggle for a small week", async () => {
+    await renderPage(page({ week: week({ new: named(3) }) }));
+    expect(screen.getAllByTestId("radar-week-chip")).toHaveLength(3);
+    expect(screen.queryByRole("button", { name: /more/ })).toBeNull();
+  });
+
+  it("reads a jump as one chip", async () => {
+    await renderPage(page({ week: week({ jumps: [{ tool: tool(), from_level: "hot", to_level: "established", at: "x" }] }) }));
+    expect(screen.getByText("Orca → established").getAttribute("data-testid")).toBe("radar-week-chip");
+  });
+
+  it("shows only the signals that exist on a row", async () => {
+    await renderPage(page({ tools: [tool({ maturity: null, my_call: null, kind: null })] }));
+    const row = screen.getByRole("button", { name: /Orca/ });
+    expect(row.textContent).not.toContain("—");
+    expect(within(row).queryByText("unknown")).toBeNull();
+    expect(within(row).getByRole("img", { name: "maturity unknown" })).toBeTruthy();
+  });
+
+  it("marks a literal unknown maturity quietly", async () => {
+    await renderPage(page({ tools: [tool({ maturity: "unknown" })] }));
+    const row = screen.getByRole("button", { name: /Orca/ });
+    expect(within(row).queryByText("unknown")).toBeNull();
+    expect(within(row).getByRole("img", { name: "maturity unknown" })).toBeTruthy();
+  });
+
+  it.each([
+    ["x/orca", "https://github.com/x/orca", "x/orca"],
+    [null, "https://www.latent.space/p/artcraft", "latent.space"],
+    [null, null, null],
+    [null, "javascript:alert(1)", null],
+  ])("subtitles repo=%s url=%s as %s", async (repo, url, subtitle) => {
+    await renderPage(page({ tools: [tool({ repo, url })] }));
+    const sub = screen.queryByTestId("radar-row-subtitle");
+    expect(sub?.textContent ?? null).toBe(subtitle);
+  });
+
+  it.each([
+    [8215, 120, "★8.2k +120"],
+    [467, 0, "★467"],
+    [82157, null, "★82k"],
+  ])("shows stars %s with delta %s as %s", async (stars, delta, text) => {
+    await renderPage(page({ tools: [tool({ stars, stars_delta_7d: delta })] }));
+    expect(within(screen.getByRole("button", { name: /Orca/ })).getByText(text)).toBeTruthy();
+  });
+
+  it("puts search and labelled dropdowns in one toolbar", async () => {
+    await renderPage();
+    const toolbar = screen.getByRole("search");
+    for (const [label, any] of [["Maturity", "Any maturity"], ["My call", "Any call"], ["Kind", "Any kind"]]) {
+      const select = within(toolbar).getByLabelText(label) as HTMLSelectElement;
+      expect(select.tagName).toBe("SELECT");
+      expect(select.selectedOptions[0].textContent).toBe(any);
+    }
+    expect(within(toolbar).getByLabelText("Search Radar")).toBeTruthy();
+  });
+
+  it("opens the decision panel for a selected row and closes it with Back", async () => {
+    onTool("orca", { body: { state: "ok", detail: null, tool: detail({ note: "an orchestrator" }) } });
+    await renderPage();
+    const panel = screen.getByRole("complementary", { name: "Tool details" });
+    expect(within(panel).getByText(/Select a tool/)).toBeTruthy();
+    const row = screen.getByTestId("radar-row");
+    fireEvent.click(row);
+    expect(row.getAttribute("aria-pressed")).toBe("true");
+    expect(await within(panel).findByRole("heading", { name: "Orca" })).toBeTruthy();
+    expect(within(panel).getByText("an orchestrator")).toBeTruthy();
+    for (const label of ["Stars", "Sources", "Weeks seen"]) expect(within(panel).getByText(label)).toBeTruthy();
+    fireEvent.click(within(panel).getByRole("button", { name: /Back/ }));
+    expect(within(panel).getByText(/Select a tool/)).toBeTruthy();
+  });
+
+  it("says a summary is coming when Radar has no note", async () => {
+    onTool("orca", { body: { state: "ok", detail: null, tool: detail({ note: "", my_call: null }) } });
+    await renderPage();
+    fireEvent.click(screen.getByTestId("radar-row"));
+    expect(await screen.findByText(/No summary yet/)).toBeTruthy();
+    expect(screen.getByText("Not decided")).toBeTruthy();
+  });
+
+  it("opens the panel from a New & moving chip", async () => {
+    const herder = tool({ slug: "herder", name: "Herder" });
+    onTool("herder", { body: { state: "ok", detail: null, tool: detail({ slug: "herder", name: "Herder" }) } });
+    await renderPage(page({ week: week({ new: [herder] }) }));
+    fireEvent.click(screen.getByTestId("radar-week-chip"));
+    const panel = screen.getByRole("complementary", { name: "Tool details" });
+    expect(await within(panel).findByRole("heading", { name: "Herder" })).toBeTruthy();
+  });
+
+  it("shows readable dates and skips empty history events", async () => {
+    onTool("orca", {
+      body: {
+        state: "ok",
+        detail: null,
+        tool: detail({
+          maturity_history: [
+            { at: "2026-11-30T00:38:34Z", from_level: null, to_level: null },
+            { at: "2026-11-20T10:00:00Z", from_level: "unknown", to_level: "hot" },
+          ],
+        }),
+      },
+    });
+    await renderPage();
+    fireEvent.click(screen.getByRole("button", { name: /Orca/ }));
+    expect(await screen.findByText("Nov 20, 2026 · unknown → hot")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("— → —");
+    expect(document.body.textContent).not.toContain("2026-11-30T00:38:34");
+  });
+
+  it("shows a short last-seen date on rows", async () => {
+    await renderPage(page({ tools: [tool({ last_seen_at: "2026-11-21", stars: null })] }));
+    const row = screen.getByRole("button", { name: /Orca/ });
+    expect(within(row).getByText("Nov 21")).toBeTruthy();
+    expect(row.textContent).not.toContain("2026");
+  });
+
+  it.each([
+    ["https://github.com/x/orca", "Open github.com/x/orca ↗"],
+    [null, null],
+    ["javascript:alert(1)", null],
+  ])("links the card to the tool itself for url %s", async (url, text) => {
+    onTool("orca", { body: { state: "ok", detail: null, tool: detail({ url, note: "card" }) } });
+    await renderPage();
+    fireEvent.click(screen.getByRole("button", { name: /Orca/ }));
+    await screen.findByText("card");
+    const open = screen.queryByRole("link", { name: /^Open / });
+    if (!text) {
+      expect(open).toBeNull();
+      return;
+    }
+    expect(open?.textContent).toBe(text);
+    expect(open?.getAttribute("href")).toBe(url);
+    expect(open?.getAttribute("rel")).toBe("noopener noreferrer nofollow");
+  });
+
+  it("hides the history section when every event is empty", async () => {
+    onTool("orca", {
+      body: { state: "ok", detail: null, tool: detail({ note: "n", maturity_history: [{ at: "2026-11-30T00:38:34Z", from_level: null, to_level: null }] }) },
+    });
+    await renderPage();
+    fireEvent.click(screen.getByRole("button", { name: /Orca/ }));
+    await screen.findByText("n");
+    expect(screen.queryByText("Maturity history")).toBeNull();
+  });
+});
+
 describe("Radar page request races (code review)", () => {
   function deferred() {
     let resolve!: (r: Reply) => void;
@@ -339,8 +493,9 @@ describe("Radar page request races (code review)", () => {
       return { body: page() };
     });
     render(<RadarPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "hot", pressed: false }));
-    fireEvent.click(screen.getByRole("button", { name: "rising" }));
+    await screen.findByLabelText("Maturity");
+    fireEvent.change(screen.getByLabelText("Maturity"), { target: { value: "hot" } });
+    fireEvent.change(screen.getByLabelText("Maturity"), { target: { value: "rising" } });
     await screen.findByRole("button", { name: /Riser/ });
     slowHot.resolve({ body: page({ tools: [tool({ slug: "h", name: "Stale" })] }) });
     await new Promise((r) => setTimeout(r, 0));
@@ -348,11 +503,11 @@ describe("Radar page request races (code review)", () => {
     expect(screen.getByRole("button", { name: /Riser/ })).toBeTruthy();
   });
 
-  it("sends Load more once while a page is in flight", async () => {
+  it("fetches the next page once while a page is in flight", async () => {
     const slowMore = deferred();
     onPage((url) => (url.includes("cursor=c1") ? slowMore.promise : { body: page({ next_cursor: "c1" }) }));
     render(<RadarPage />);
-    const more = await screen.findByRole("button", { name: "Load more" });
+    const more = await screen.findByRole("button", { name: /Next/ });
     fireEvent.click(more);
     fireEvent.click(more);
     slowMore.resolve({ body: page({ tools: [tool({ slug: "two", name: "Second" })], week: null, next_cursor: null }) });
@@ -361,16 +516,16 @@ describe("Radar page request races (code review)", () => {
     expect(screen.getAllByRole("button", { name: /Second/ })).toHaveLength(1);
   });
 
-  it("hides Load more while a new first page loads", async () => {
+  it("hides the pager while a new first page loads", async () => {
     const slowHot = deferred();
     onPage((url) => (url.includes("maturity=hot") ? slowHot.promise : { body: page({ next_cursor: "c1" }) }));
     render(<RadarPage />);
-    await screen.findByRole("button", { name: "Load more" });
-    fireEvent.click(screen.getByRole("button", { name: "hot", pressed: false }));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Load more" })).toBeNull());
+    await screen.findByRole("button", { name: /Next/ });
+    fireEvent.change(screen.getByLabelText("Maturity"), { target: { value: "hot" } });
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Next/ })).toBeNull());
     slowHot.resolve({ body: page({ tools: [tool({ slug: "h", name: "Hotter" })], next_cursor: "c2" }) });
     await screen.findByRole("button", { name: /Hotter/ });
-    expect(screen.getByRole("button", { name: "Load more" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Next/ })).toBeTruthy();
     expect(calls.some((u) => u.includes("cursor=c1"))).toBe(false);
   });
 
@@ -381,7 +536,7 @@ describe("Radar page request races (code review)", () => {
         : { body: page({ next_cursor: "c1" }) }
     );
     render(<RadarPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Next/ }));
     expect(await screen.findByText("ConnectError at 127.0.0.1:8730")).toBeTruthy();
     expect(screen.getByRole("button", { name: /Orca/ })).toBeTruthy();
   });
@@ -405,7 +560,7 @@ describe("third-party text safety", () => {
       },
     });
     await renderPage(page({ tools: [tool({ name: payload })] }));
-    fireEvent.click(screen.getAllByRole("button", { expanded: false })[0]);
+    fireEvent.click(screen.getAllByTestId("radar-row").find((b) => b.textContent?.includes(payload))!);
     await screen.findByText(`Also known as: ${payload}`);
     expect(screen.getAllByText(payload).length).toBeGreaterThanOrEqual(3);
     expect(document.querySelector("img")).toBeNull();
@@ -446,5 +601,111 @@ describe("third-party text safety", () => {
     expect(anchor?.getAttribute("href")).toBe(url);
     expect(anchor?.getAttribute("rel")).toBe("noopener noreferrer nofollow");
     expect(anchor?.getAttribute("target")).toBe("_blank");
+  });
+});
+
+describe("Radar calls and sort (spec 012)", () => {
+  function onCall(slug: string, reply: Reply) {
+    routes.push((url) => (url === `/api/v1/radar/tools/${slug}/call` ? reply : undefined));
+  }
+
+  it("sets my call from the panel and updates the row", async () => {
+    onTool("orca", { body: { state: "ok", detail: null, tool: detail({ my_call: null }) } });
+    onCall("orca", { body: { state: "ok", detail: null, tool: tool({ my_call: "trial" }) } });
+    await renderPage(page({ tools: [tool({ my_call: null })] }));
+    fireEvent.click(screen.getByTestId("radar-row"));
+    const group = await screen.findByRole("group", { name: "Your call" });
+    fireEvent.click(within(group).getByRole("button", { name: "Trial" }));
+    await waitFor(() => expect(within(group).getByRole("button", { name: "Trial" }).getAttribute("aria-pressed")).toBe("true"));
+    const fetchMock = vi.mocked(fetch);
+    const post = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/tools/orca/call"))!;
+    expect((post[1] as RequestInit).method).toBe("POST");
+    expect(JSON.parse(String((post[1] as RequestInit).body))).toEqual({ status: "trial", note: "" });
+    expect(within(screen.getByTestId("radar-row")).getByText("trial")).toBeTruthy();
+  });
+
+  it("shows why a call failed and keeps the old call", async () => {
+    onTool("orca", { body: { state: "ok", detail: null, tool: detail({ my_call: null }) } });
+    onCall("orca", { body: { state: "unavailable", detail: "ConnectError at 127.0.0.1:8730", tool: null } });
+    await renderPage(page({ tools: [tool({ my_call: null })] }));
+    fireEvent.click(screen.getByTestId("radar-row"));
+    const group = await screen.findByRole("group", { name: "Your call" });
+    fireEvent.click(within(group).getByRole("button", { name: "Adopt" }));
+    expect(await screen.findByText(/Couldn.t save your call: ConnectError at 127.0.0.1:8730/)).toBeTruthy();
+    for (const b of within(group).getAllByRole("button")) expect(b.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("refetches when the sort changes", async () => {
+    await renderPage();
+    fireEvent.change(screen.getByLabelText("Sort"), { target: { value: "recent" } });
+    await waitFor(() => expect(lastPageCall()).toContain("sort=recent"));
+  });
+
+  it("dedupes rows by slug across Radar batches", async () => {
+    onPage((url) =>
+      url.includes("cursor=c1")
+        ? { body: page({ tools: [tool(), tool({ slug: "two", name: "Second" })], week: null, next_cursor: null }) }
+        : { body: page({ next_cursor: "c1" }) }
+    );
+    render(<RadarPage />);
+    fireEvent.click(await screen.findByRole("button", { name: /Next/ }));
+    await screen.findByRole("button", { name: /Second/ });
+    expect(screen.getAllByRole("button", { name: /Orca/ }).filter((b) => b.dataset.testid === "radar-row")).toHaveLength(1);
+  });
+});
+
+describe("Radar code-review fixes (specs 011/012)", () => {
+  function onCall(slug: string, reply: Reply | Promise<Reply>) {
+    routes.push((url) => (url === `/api/v1/radar/tools/${slug}/call` ? reply : undefined));
+  }
+
+  it.each(["https://", "http://exa mple.com/x"])("survives a malformed tool URL %s", async (url) => {
+    onTool("orca", { body: { state: "ok", detail: null, tool: detail({ url, note: "still here" }) } });
+    await renderPage(page({ tools: [tool({ url })] }));
+    fireEvent.click(screen.getByTestId("radar-row"));
+    expect(await screen.findByText("still here")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /^Open / })).toBeNull();
+  });
+
+  it("does not resend the call that is already set", async () => {
+    onTool("orca", { body: { state: "ok", detail: null, tool: detail({ my_call: "trial" }) } });
+    await renderPage(page({ tools: [tool({ my_call: "trial" })] }));
+    fireEvent.click(screen.getByTestId("radar-row"));
+    const group = await screen.findByRole("group", { name: "Your call" });
+    fireEvent.click(within(group).getByRole("button", { name: "Trial" }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls.some((u) => u.endsWith("/call"))).toBe(false);
+  });
+
+  it("never paints a late save onto another tool's panel", async () => {
+    let resolve!: (r: Reply) => void;
+    onCall("orca", new Promise<Reply>((r) => (resolve = r)));
+    const herder = tool({ slug: "herder", name: "Herder", my_call: null });
+    onTool("orca", { body: { state: "ok", detail: null, tool: detail({ my_call: null }) } });
+    onTool("herder", { body: { state: "ok", detail: null, tool: detail({ slug: "herder", name: "Herder", my_call: null }) } });
+    await renderPage(page({ tools: [tool({ my_call: null }), herder] }));
+    fireEvent.click(screen.getAllByTestId("radar-row")[0]);
+    const group = await screen.findByRole("group", { name: "Your call" });
+    fireEvent.click(within(group).getByRole("button", { name: "Trial" }));
+    fireEvent.click(screen.getAllByTestId("radar-row")[1]);
+    const panel = screen.getByRole("complementary", { name: "Tool details" });
+    await within(panel).findByRole("heading", { name: "Herder" });
+    resolve({ body: { state: "ok", detail: null, tool: tool({ my_call: "trial" }) } });
+    await new Promise((r) => setTimeout(r, 0));
+    const herderGroup = within(panel).getByRole("group", { name: "Your call" });
+    expect(within(herderGroup).getByRole("button", { name: "Trial" }).getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("keeps fetching past an all-duplicate batch", async () => {
+    const many = Array.from({ length: 10 }, (_, i) => tool({ slug: `t${i}`, name: `Tool${i}` }));
+    onPage((url) => {
+      if (url.includes("cursor=c2")) return { body: page({ tools: [tool({ slug: "new1", name: "Fresh" })], week: null, next_cursor: null }) };
+      if (url.includes("cursor=c1")) return { body: page({ tools: [many[0], many[1]], week: null, next_cursor: "c2" }) };
+      return { body: page({ tools: many, next_cursor: "c1" }) };
+    });
+    render(<RadarPage />);
+    fireEvent.click(await screen.findByRole("button", { name: /Next/ }));
+    expect(await screen.findByRole("button", { name: /Fresh/ })).toBeTruthy();
+    expect(screen.getByText("11–11 of 11")).toBeTruthy();
   });
 });

@@ -38,8 +38,10 @@ from secondbrain.radar.models import (
     RadarChanges,
     RadarHealth,
     RadarResult,
+    RadarSort,
     RadarToolDetail,
     RadarToolPage,
+    RadarToolSummary,
 )
 
 logger = logging.getLogger(__name__)
@@ -141,7 +143,7 @@ class RadarClient:
     # --- public, never raise -----------------------------------------------------------------
 
     def health(self) -> RadarResult[RadarHealth]:
-        result = self._get("/v1/health", RadarHealth)
+        result = self._request("/v1/health", RadarHealth)
         if result.state != "ok" or result.data is None:
             return result
         version = result.data.schema_version
@@ -159,6 +161,7 @@ class RadarClient:
         kind: Kind | None = None,
         q: str | None = None,
         cursor: str | None = None,
+        sort: RadarSort | None = None,
     ) -> RadarResult[RadarToolPage]:
         params: dict[str, Any] = {"limit": PAGE_LIMIT}
         for key, value in (
@@ -167,20 +170,33 @@ class RadarClient:
             ("kind", kind),
             ("q", q),
             ("cursor", cursor),
+            ("sort", sort),
         ):
             if value is not None:
                 params[key] = value
-        return self._get("/v1/tools", RadarToolPage, params=params, cursor_sent=cursor is not None)
+        return self._request(
+            "/v1/tools", RadarToolPage, params=params, cursor_sent=cursor is not None
+        )
+
+    def set_call(self, slug: str, status: MyCall, note: str = "") -> RadarResult[RadarToolSummary]:
+        """POST my call to Radar (its spec 004). Server-side only: no Origin or Sec-Fetch-* header."""
+        return self._request(
+            f"/v1/tools/{quote(slug, safe='')}/call",
+            RadarToolSummary,
+            slug=slug,
+            method="POST",
+            payload={"status": status, "note": note},
+        )
 
     def tool(self, slug: str) -> RadarResult[RadarToolDetail]:
-        return self._get(f"/v1/tools/{quote(slug, safe='')}", RadarToolDetail, slug=slug)
+        return self._request(f"/v1/tools/{quote(slug, safe='')}", RadarToolDetail, slug=slug)
 
     def changes_since(self, since: datetime) -> RadarResult[RadarChanges]:
-        return self._get("/v1/changes", RadarChanges, params={"since": format_since(since)})
+        return self._request("/v1/changes", RadarChanges, params={"since": format_since(since)})
 
     # --- the mapping -------------------------------------------------------------------------
 
-    def _get[M: BaseModel](
+    def _request[M: BaseModel](
         self,
         path: str,
         model: type[M],
@@ -188,11 +204,13 @@ class RadarClient:
         params: dict[str, Any] | None = None,
         cursor_sent: bool = False,
         slug: str | None = None,
+        method: str = "GET",
+        payload: dict[str, Any] | None = None,
     ) -> RadarResult[M]:
         if not self.enabled:
             return RadarResult("disabled")
         try:
-            response = self._http.get(path, params=params)
+            response = self._http.request(method, path, params=params, json=payload)
         except httpx.RequestError as exc:
             return RadarResult("unavailable", detail=f"{type(exc).__name__} at {self.origin}")
 
@@ -203,7 +221,9 @@ class RadarClient:
         if status < 200 or 300 <= status < 400:
             return RadarResult("incompatible", detail=http_detail)
         if status >= 400:
-            if status == 404 and slug is not None:
+            # Radar's own "no tool" JSON means an unknown slug. A bare 404 (e.g. an older Radar without
+            # the route, such as /call before Radar spec 004) is an incompatible API, not a missing tool.
+            if status == 404 and slug is not None and _error_text(response).startswith("no tool"):
                 return RadarResult("ok", detail=f"no radar tool {slug!r}")
             if status == 400 and cursor_sent:
                 return RadarResult("bad_cursor", detail=_error_text(response))

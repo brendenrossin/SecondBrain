@@ -1,5 +1,240 @@
 {
+  "requests": {
+    "CallIn": {
+      "additionalProperties": false,
+      "description": "POST /v1/tools/{slug}/call (spec 004): my call on a tool, with an optional note.",
+      "properties": {
+        "note": {
+          "default": "",
+          "maxLength": 500,
+          "title": "Note",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "assess",
+            "trial",
+            "adopt",
+            "pass"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "CallIn",
+      "type": "object"
+    }
+  },
   "responses": {
+    "CallOut": {
+      "properties": {
+        "distinct_weeks": {
+          "title": "Distinct Weeks",
+          "type": "integer"
+        },
+        "first_seen_at": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "First Seen At"
+        },
+        "independent_sources": {
+          "title": "Independent Sources",
+          "type": "integer"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "enum": [
+                "tool",
+                "harness",
+                "addon",
+                "library",
+                "technique",
+                "talk",
+                "other"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Kind"
+        },
+        "last_seen_at": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Last Seen At"
+        },
+        "maturity": {
+          "anyOf": [
+            {
+              "enum": [
+                "hot",
+                "rising",
+                "established",
+                "faded",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Maturity"
+        },
+        "maturity_since": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Maturity Since"
+        },
+        "my_call": {
+          "anyOf": [
+            {
+              "enum": [
+                "assess",
+                "trial",
+                "adopt",
+                "pass"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "My Call"
+        },
+        "my_call_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "My Call At"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "notable": {
+          "title": "Notable",
+          "type": "boolean"
+        },
+        "note": {
+          "title": "Note",
+          "type": "string"
+        },
+        "origin": {
+          "enum": [
+            "discovered",
+            "seed",
+            "manual"
+          ],
+          "title": "Origin",
+          "type": "string"
+        },
+        "repo": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Repo"
+        },
+        "slug": {
+          "title": "Slug",
+          "type": "string"
+        },
+        "stars": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Stars"
+        },
+        "stars_delta_7d": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Stars Delta 7D"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Url"
+        }
+      },
+      "required": [
+        "slug",
+        "name",
+        "kind",
+        "repo",
+        "note",
+        "url",
+        "origin",
+        "notable",
+        "maturity",
+        "maturity_since",
+        "my_call",
+        "my_call_at",
+        "stars",
+        "stars_delta_7d",
+        "independent_sources",
+        "distinct_weeks",
+        "first_seen_at",
+        "last_seen_at"
+      ],
+      "title": "ToolSummary",
+      "type": "object"
+    },
     "Changes": {
       "$defs": {
         "ChangeItem": {

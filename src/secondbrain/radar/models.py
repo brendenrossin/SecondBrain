@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 # Radar's DB migration level (its SQLite user_version), not a contract version. Higher is fine.
 RADAR_MIN_SCHEMA_VERSION = 1
@@ -25,6 +25,9 @@ LEVELS: tuple[Level, ...] = ("hot", "rising", "established", "faded", "unknown")
 
 RadarState = Literal["ok", "disabled", "unavailable", "incompatible", "bad_cursor"]
 PageState = Literal["ok", "disabled", "unavailable", "incompatible"]
+RadarSort = Literal[
+    "recent", "signal"
+]  # Radar spec 004; signal = hot, rising, established, then stars
 
 
 class _Mirror(BaseModel):
@@ -150,3 +153,20 @@ class RadarToolResponse(BaseModel):
     state: PageState
     detail: str | None = None
     tool: RadarToolDetail | None = None
+
+
+class RadarCallRequest(BaseModel):
+    """POST /api/v1/radar/tools/{slug}/call (spec 012)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: MyCall
+    note: str = Field(default="", max_length=500)
+
+
+class RadarCallResponse(BaseModel):
+    """The tool after the call, or the state when Radar couldn't take it."""
+
+    state: PageState
+    detail: str | None = None
+    tool: RadarToolSummary | None = None
