@@ -1148,6 +1148,8 @@ adds it, and this branch doesn't couple to that. The input spaces are small and 
 
 Build base: 7668f6236ddbd39424f9b4172ce9cfd56204c68b
 
+Rebased build base (the same plan commit after rebasing onto main at 7703980, 2026-11-30): d923fd2397ede3fa0cb9bb612c4c79e9d594ea1e. Code review ranges use this one.
+
 ## Implementation Plan
 > **Status:** Approved — ready to execute.
 >
