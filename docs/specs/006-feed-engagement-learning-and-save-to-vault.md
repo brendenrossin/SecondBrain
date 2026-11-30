@@ -4,7 +4,7 @@ title: Feed engagement learning and save to vault
 project: second-brain
 tier: standard
 status: Approved
-version: 0.3.2
+version: 0.3.3
 created: '2026-11-22'
 updated: '2026-11-22'
 tags: []
@@ -213,6 +213,15 @@ flowchart LR
    5. `await to_thread(store.record_signal, id, "save", "save")`. **If this raises, the error is
       logged and the response still succeeds.** The job is running, and `feed_saves` is the
       authoritative record.
+   - *(Added at verify.)* With no `vault_path` configured, `page_exists` is True: nothing can be
+     checked, and treating a saved page as gone would let the claim reset it, the job then fail
+     to start, and the release delete the saved state.
+   - *(Added at verify.)* If `release_save` itself fails, that is logged and the original start
+     error is still returned. A failed job with an empty error is stored as
+     `"save failed (no error message)"`.
+   - *(Added at verify.)* The callback's DB write is retried on "locked"/"busy" (after 1, 2 and
+     4 s), so a daily-sync write lock can't leave a written page looking unsaved. The ingestion
+     task is held by a strong reference until it finishes, since the callback depends on it.
 
       Then the endpoint returns `WikiIngestResponse`, and the frontend polls the existing
       `GET /wiki/ingest/{job_id}` (`wikiIngestStatus`).
@@ -306,7 +315,9 @@ class SaveClaim:
     reason: Literal["saved", "in_progress"] | None = None
     wiki_path: str | None = None # set when reason == "saved"
 
-def get_item(self, item_id: int) -> dict[str, Any] | None: ...
+def get_item(self, item_id: int) -> dict[str, Any] | None:
+    """The same joined row as get_recent (vote, save_state, wiki_path, save_error), or None.
+    The save endpoint needs wiki_path to test whether a saved page still exists."""
 def set_vote(self, item_id: int, vote: Literal["up", "down", "none"]) -> bool:
     """False if the id is unknown. One transaction; raises sqlite3.Error on DB failure."""
 def mark_clicked(self, item_id: int) -> str | None:
@@ -367,10 +378,19 @@ false, matching `GET /feed`.
 - `POST /feed/{id}/save` returns `WikiIngestResponse`. Errors: 404, 409 (two details), 422, 500
   (as in Decision 4).
 - `GET /feed`: `FeedItemResponse` gains `vote`, `save_state`, `wiki_path`, `save_error` and `why`.
+- *(Added at verify.)* Vote, click and save also return **403** `"cross-site request refused"`
+  when `Sec-Fetch-Site` is anything but `same-origin`/`none`, or when it is absent and an
+  `Origin` is present that is not one of `settings.ui_origins` (CSRF: save takes no body, so a
+  cross-site page needs no preflight).
+- *(Added at verify.)* The whole API refuses any `Host` outside `settings.trusted_hosts`
+  (default `127.0.0.1`, `localhost`) with 400: a DNS-rebinding guard. The Next proxy rewrites
+  Host to `127.0.0.1:8000`, and tests add `testserver` through the environment.
 
 Frontend:
 - Add `vitest`, `jsdom` and `@testing-library/react` as devDependencies, plus an `npm test`
-  script.
+  script. *(Added at verify:* `@testing-library/dom` too, a required peer of RTL 16.*)*
+- *(Added at verify.)* `fetchJSON` throws `ApiError(status, body)` with a `detail` getter, so a
+  409's detail can be read; its message format is unchanged.
 - Rollout needs `npm run build` and a UI service restart.
 
 ## Acceptance Criteria
@@ -731,6 +751,16 @@ Feature: Feed row controls (vitest)
   but `spec_index` still shows it as Draft, and its file is untracked in the working tree. Its
   `tooling` lane would have changed the same rank formula. This spec assumes 005 does not ship.
 
+### Deferred from code review
+- Pending rows in feed mode each poll the whole `GET /feed` every 2 s; a per-item status endpoint or a shared poller would be lighter.
+- Row controls seed state from props once, so fresh feed data doesn't update a mounted row.
+- The client's `wikiRelative` and the server's `_vault_relative` can disagree on a vault path containing `/Wiki/`.
+- Migration DDL autocommits before `user_version` is set; harmless because the step is idempotent, but the comment overstates it.
+- A cancelled ingestion task (API shutdown) reaches the callback as FETCHING and is stored as "save failed (no error message)".
+- `_store_write` also wraps reads (`get_item`); the name misleads.
+- `trusted_hosts` is independent of `settings.host`, and `::1` can't be allowed (Starlette strips the port with `split(":")`).
+- The server may apply overlapping votes out of order; the UI shows the latest tap's reply.
+
 ## Files
 
 | File | Action | Note |
@@ -754,6 +784,12 @@ Feature: Feed row controls (vitest)
 | `tests/unit/feed/test_store_feed.py` | Update | signal semantics + atomicity, `SignalMachine`, claim concurrency/retry/stale/late-callback, migration (v0, v1, fresh, existing column, race, failure from v0/v1 + retry), upsert refreshes rank_why; `test_marks_the_database_migrated` and `test_fresh_database_is_marked_current` assert `== 2` |
 | `tests/test_feed_api.py` | Update | vote/click/save/GET scenarios; patch `secondbrain.api.wiki.start_ingestion_job`; settings cases set the cached settings |
 | `tests/test_wiki_api.py` | Update | callback scenarios; `/wiki/ingest` unchanged |
+| `src/secondbrain/config.py` | Update | *(verify)* `trusted_hosts`, `ui_origins` |
+| `src/secondbrain/main.py` | Update | *(verify)* `TrustedHostMiddleware`; CORS from `ui_origins` |
+| `tests/conftest.py` | Update | *(verify)* tests allow Host `testserver` |
+| `tests/test_health.py` | Update | *(verify)* client base URL `testserver` |
+| `tests/test_recall_api.py` | Update | *(verify)* client base URL `testserver` |
+| `docs/optimizations/feed-2-backlog.md` | New | tri-review deferred items |
 
 Build base: eda45b3bf13957f1cb12e768122fef3bd5b850ae
 

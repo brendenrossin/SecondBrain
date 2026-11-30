@@ -4,7 +4,7 @@ title: SSRF guard in the content fetcher
 project: second-brain
 tier: quick
 status: Approved
-version: 0.1.0
+version: 0.1.1
 created: '2026-11-29'
 updated: '2026-11-29'
 tags:
@@ -48,6 +48,18 @@ Decided with Brent (2026-11-29, "defaults are fine"):
 - Post-build review fixes (2026-11-29): the guard resolves httpx's own IDNA-2008 `raw_host`;
   NAT64 (`64:ff9b::/96`) and IPv4-compatible (`::/96`) forms are judged by the IPv4 they wrap;
   a malformed redirect `Location` is a `ValueError`; a skipped subtitle fetch is logged.
+- Code review fixes (witt-verify, 2026-11-29):
+  - Bodies are streamed. A declared `Content-Length` over the cap is refused before reading, the
+    read is cut off past the cap (5 MB pages and subtitles, 10 MB PDFs), and redirect bodies are
+    never read.
+  - Only `gzip, deflate` is requested, and any other `Content-Encoding` (brotli, zstd), or more
+    than one layer (`gzip, gzip`), is refused unread: those can expand a few hundred bytes into
+    GBs in one decode, past the cap.
+  - `FETCH_DEADLINE` (90 s) is checked per hop and per chunk. **Accepted limit:** httpx has no
+    total timeout, so a server dripping its headers is bounded only by the 30 s per-read timeout.
+  - `fec0::/10` (deprecated site-local) is denied. Tests pin the NAT64 local-use, Teredo, 6to4
+    and site-local ranges, so a Python downgrade can't quietly loosen the guard.
+  - yt-dlp runs with `allowed_extractors=["youtube"]`, so its generic extractor never fetches.
 
 Deviation from the scoping answer: the blocked case surfaces as a failed job, not a synchronous 422
 on `/wiki/ingest`. A synchronous check would add DNS lookups to the request handler and to every
@@ -123,6 +135,13 @@ Feature: The content fetcher only talks to public addresses
     Then the job is FAILED with the "blocked: non-public address" message as its error
 ```
 
+## Risks & Open Questions
+- DNS rebinding between the check and the connect is accepted (see Intent). `socket.getaddrinfo`
+  has no explicit timeout; the OS resolver bounds it.
+
+### Deferred from code review
+- Quality nits: `check_public_url` catches `UnicodeError`, which can't happen once `raw_host` is ASCII; an http↔https switch between hops is allowed silently.
+
 ## Implementation Plan
 - [x] 1.1 Add `BlockedURLError`, `check_public_url(url)` and `_safe_get(url, *, timeout)` to
   `fetcher.py`; route `fetch_web_article`, `fetch_pdf` and the subtitle fetch through `_safe_get`.
@@ -137,7 +156,7 @@ Feature: The content fetcher only talks to public addresses
 | File | Action | Note |
 |---|---|---|
 | `src/secondbrain/ingestion/fetcher.py` | Update | `BlockedURLError`, `check_public_url`, `_safe_get`; three call sites use it |
-| `tests/test_fetcher.py` | Update | guard, redirect, PDF and subtitle scenarios with a fake resolver and fake `httpx.get` |
+| `tests/test_fetcher.py` | Update | guard, redirect, PDF and subtitle scenarios with a fake resolver and fake `httpx.stream` |
 | `tests/test_ingestion_pipeline.py` | Update | blocked fetch → FAILED job with the message |
 
 Build base: 7b17fa7cfb819eb867efc37288044182afa93bbe
