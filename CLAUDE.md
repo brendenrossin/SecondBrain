@@ -57,6 +57,8 @@ SECONDBRAIN_OPENAI_EMBEDDING_MODEL=text-embedding-3-small  # OpenAI embedding mo
 SECONDBRAIN_OPENAI_EMBEDDING_DIMENSIONS=               # Optional dimension override
 SECONDBRAIN_FEED_ENABLED=false                         # RSS attention router (FEED-1)
 SECONDBRAIN_FEED_CONFIG_PATH=_config/feed.md           # Vault note with sources + interests
+SECONDBRAIN_RADAR_ENABLED=false                        # Radar page + brief line (FEED-6, spec 010)
+SECONDBRAIN_RADAR_ORIGIN=http://127.0.0.1:8730         # Radar's local read API (loopback http only)
 ```
 
 ## Project Structure

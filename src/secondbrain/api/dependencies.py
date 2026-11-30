@@ -3,6 +3,7 @@
 import logging
 import os
 import time
+from collections.abc import Iterator
 from functools import lru_cache
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from secondbrain.indexing.embedder import (
     extract_note_metadata,
 )
 from secondbrain.logging.query_logger import QueryLogger
+from secondbrain.radar.client import RadarClient
 from secondbrain.retrieval.hybrid import HybridRetriever
 from secondbrain.retrieval.link_expander import LinkExpander
 from secondbrain.retrieval.reranker import LLMReranker
@@ -38,6 +40,12 @@ logger = logging.getLogger(__name__)
 def get_settings() -> Settings:
     """Get cached settings instance."""
     return Settings()
+
+
+def get_radar_client() -> Iterator[RadarClient]:
+    """A page-preset Radar client per request, closed afterwards (spec 010)."""
+    with RadarClient.for_page(get_settings()) as client:
+        yield client
 
 
 @lru_cache
