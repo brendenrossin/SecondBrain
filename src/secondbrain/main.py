@@ -102,17 +102,14 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:7860", "http://127.0.0.1:7860"],
+    allow_origins=settings.ui_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 app.add_middleware(GZipMiddleware, minimum_size=500)
 # Refuse any Host but loopback (DNS rebinding). The UI's Next proxy rewrites Host to
-# 127.0.0.1:8000 and Tailscale only reaches the UI; "testserver" is FastAPI's TestClient.
-app.add_middleware(
-    TrustedHostMiddleware,
-    allowed_hosts=["127.0.0.1", "localhost", "testserver"],
-)
+# 127.0.0.1:8000, and Tailscale only reaches the UI.
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.trusted_hosts)
 
 # Include API routers
 app.include_router(admin_router)

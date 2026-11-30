@@ -694,7 +694,10 @@ class TestReviewFixes:
 class TestCodeReviewFixes:
     """witt-verify code review fixes (specs 006/009)."""
 
-    @pytest.mark.parametrize("origin", ["https://evil.example", "null", "http://100.64.1.2:7860"])
+    @pytest.mark.parametrize(
+        "origin",
+        ["https://evil.example", "null", "http://100.64.1.2:7860", "http://localhost:3000"],
+    )
     def test_a_foreign_origin_without_sec_fetch_site_is_refused(
         self, client, saveable, start_job, origin
     ):
@@ -703,7 +706,7 @@ class TestCodeReviewFixes:
         assert resp.status_code == 403
         start_job.assert_not_called()
 
-    @pytest.mark.parametrize("origin", ["http://localhost:7860", "http://127.0.0.1:7860"])
+    @pytest.mark.parametrize("origin", ["http://localhost:7860", "HTTP://127.0.0.1:7860"])
     def test_a_loopback_origin_without_sec_fetch_site_passes(
         self, client, saveable, start_job, origin
     ):
@@ -735,7 +738,7 @@ class TestCodeReviewFixes:
 
         sleeps: list[float] = []
         monkeypatch.setattr(FeedStore, "complete_save", flaky)
-        monkeypatch.setattr(feed_api.time, "sleep", sleeps.append)
+        monkeypatch.setattr(feed_api, "_sleep", sleeps.append)
         result = str(get_settings().vault_path / "Wiki" / "x.md")
         _finish(start_job, 0, status=JobStatus.COMPLETE, result_path=result)
         assert _saves(data)[0]["wiki_path"] == "Wiki/x.md"
@@ -751,6 +754,22 @@ class TestCodeReviewFixes:
             raise sqlite3.OperationalError("database is locked")
 
         monkeypatch.setattr(FeedStore, "complete_save", locked)
-        monkeypatch.setattr(feed_api.time, "sleep", lambda _s: None)
+        monkeypatch.setattr(feed_api, "_sleep", lambda _s: None)
         with pytest.raises(sqlite3.OperationalError):
             _finish(start_job, 0, status=JobStatus.COMPLETE, result_path="/x/Wiki/x.md")
+
+
+def test_a_non_transient_callback_error_is_not_retried(client, saveable, start_job, monkeypatch):
+    _, item_id = saveable
+    assert _save(client, item_id).status_code == 200
+    calls: list[int] = []
+
+    def broken(*_a, **_k):
+        calls.append(1)
+        raise sqlite3.OperationalError("no such table: feed_saves")
+
+    monkeypatch.setattr(FeedStore, "complete_save", broken)
+    monkeypatch.setattr(feed_api, "_sleep", lambda _s: pytest.fail("must not back off"))
+    with pytest.raises(sqlite3.OperationalError):
+        _finish(start_job, 0, status=JobStatus.COMPLETE, result_path="/x/Wiki/x.md")
+    assert len(calls) == 1

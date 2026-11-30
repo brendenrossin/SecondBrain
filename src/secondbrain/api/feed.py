@@ -37,17 +37,23 @@ from secondbrain.stores.feed import FeedStore
 logger = logging.getLogger(__name__)
 
 
-_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+def _origin_of(url: str) -> str:
+    """ "scheme://host[:port]", lowercased, for comparing an Origin header to the UI's."""
+    parts = urlsplit(url.strip().lower())
+    return f"{parts.scheme}://{parts.netloc}"
 
 
-def reject_cross_site(request: Request) -> None:
+def reject_cross_site(
+    request: Request, settings: Annotated[Settings, Depends(get_settings)]
+) -> None:
     """Refuse a browser request another site started (CSRF).
 
     Save and click take no body, so a cross-site page could POST them without a CORS
     preflight and start paid ingestions. Browsers mark such requests with
     `Sec-Fetch-Site`; the app's own calls (via the Next proxy) are same-origin.
     Without that header (an older browser, or a plain-HTTP origin, which browsers
-    don't send it to) an `Origin` must be loopback. Non-browser clients send neither.
+    don't send it to) an `Origin` must be one of the UI's own (`ui_origins`), not
+    just any local server. Non-browser clients send neither.
     """
     site = request.headers.get("sec-fetch-site")
     if site is not None:
@@ -55,7 +61,9 @@ def reject_cross_site(request: Request) -> None:
             raise HTTPException(status_code=403, detail="cross-site request refused")
         return
     origin = request.headers.get("origin")
-    if origin is not None and urlsplit(origin).hostname not in _LOOPBACK_HOSTS:
+    if origin is not None and _origin_of(origin) not in {
+        _origin_of(o) for o in settings.ui_origins
+    }:
         raise HTTPException(status_code=403, detail="cross-site request refused")
 
 
@@ -64,6 +72,7 @@ router = APIRouter(prefix="/api/v1", tags=["feed"])
 _NOT_FOUND = "Feed item not found"
 _CALLBACK_ATTEMPTS = 4
 _CALLBACK_BACKOFF_S = 1.0  # 1s, 2s, 4s between attempts, on top of busy_timeout
+_sleep = time.sleep  # module alias, so tests can patch it without touching `time`
 
 
 def _store(settings: Settings) -> FeedStore:
@@ -261,10 +270,11 @@ def _save_callback(settings: Settings, url: str, token: str) -> Callable[[Ingest
             try:
                 _with_store(settings, write)
                 return
-            except sqlite3.OperationalError:
-                if attempt == _CALLBACK_ATTEMPTS - 1:
+            except sqlite3.OperationalError as exc:
+                transient = "locked" in str(exc) or "busy" in str(exc)
+                if not transient or attempt == _CALLBACK_ATTEMPTS - 1:
                     raise
-                time.sleep(_CALLBACK_BACKOFF_S * 2**attempt)
+                _sleep(_CALLBACK_BACKOFF_S * 2**attempt)
 
     return on_complete
 
