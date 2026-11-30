@@ -8,9 +8,13 @@ import {
   formatDate,
   formatStars,
   getRadarTool,
+  RADAR_CALLS,
   safeHref,
+  setRadarCall,
   toolSubtitle,
+  type RadarCall,
   type RadarLevel,
+  type RadarTool,
   type RadarToolDetail,
 } from "@/lib/radar";
 
@@ -68,10 +72,76 @@ function Stat({ label, value }: { label: string; value: string }): React.JSX.Ele
   );
 }
 
+const CALL_LABELS: Record<RadarCall, string> = { assess: "Assess", trial: "Trial", adopt: "Adopt", pass: "Pass" };
+
+/** Assess / Trial / Adopt / Pass (spec 012): sets my call in Radar through SecondBrain. */
+function CallButtons({
+  tool,
+  onSaved,
+}: {
+  tool: RadarToolDetail;
+  onSaved: (updated: RadarTool) => void;
+}): React.JSX.Element {
+  const [saving, setSaving] = useState<RadarCall | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function choose(status: RadarCall): Promise<void> {
+    setSaving(status);
+    setError(null);
+    try {
+      const res = await setRadarCall(tool.slug, status);
+      if (!res.ok) setError(res.detail);
+      else if (res.body.state !== "ok" || !res.body.tool) setError(res.body.detail ?? `Radar is ${res.body.state}`);
+      else onSaved(res.body.tool);
+    } catch (e: unknown) {
+      setError(String(e));
+    } finally {
+      setSaving(null);
+    }
+  }
+
+  return (
+    <div className="space-y-1.5">
+      <div role="group" aria-label="Your call" className="grid grid-cols-4 gap-1.5">
+        {RADAR_CALLS.map((status) => (
+          <button
+            key={status}
+            type="button"
+            aria-pressed={tool.my_call === status}
+            disabled={saving !== null}
+            onClick={() => void choose(status)}
+            className={cn(
+              "rounded-md border px-2 py-2 text-[12px] font-medium transition-colors disabled:opacity-60",
+              tool.my_call === status
+                ? "border-accent bg-accent/15 text-accent"
+                : "border-border text-text-muted hover:text-text hover:border-text-dim"
+            )}
+          >
+            {saving === status ? "…" : CALL_LABELS[status]}
+          </button>
+        ))}
+      </div>
+      {error && <p className="text-danger">Couldn&apos;t save your call: {error}</p>}
+    </div>
+  );
+}
+
 /** The right-hand decision panel for one tool (spec 011). */
-function ToolPanel({ slug }: { slug: string }): React.JSX.Element {
+function ToolPanel({ slug, onCalled }: { slug: string; onCalled: (updated: RadarTool) => void }): React.JSX.Element {
   const [tool, setTool] = useState<RadarToolDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  function saved(updated: RadarTool): void {
+    setTool((prev) =>
+      prev && {
+        ...prev,
+        my_call: updated.my_call,
+        my_call_at: updated.my_call_at,
+        my_call_history: [...prev.my_call_history, { at: updated.my_call_at, status: updated.my_call, note: "" }],
+      }
+    );
+    onCalled(updated);
+  }
 
   useEffect(() => {
     let live = true;
@@ -135,8 +205,9 @@ function ToolPanel({ slug }: { slug: string }): React.JSX.Element {
         <p className="text-text">
           {tool.my_call ? `${tool.my_call}${tool.my_call_at ? ` · ${formatDate(tool.my_call_at)}` : ""}` : "Not decided"}
         </p>
+        <CallButtons tool={tool} onSaved={saved} />
         <p className="text-text-dim">
-          Set my call with <code>radar_mark</code> in a Claude session.
+          Also settable with <code>radar_mark</code> in a Claude session.
         </p>
         {tool.my_call_history.length > 0 && (
           <ul>
@@ -181,9 +252,11 @@ function ToolPanel({ slug }: { slug: string }): React.JSX.Element {
 export function RadarPanelFrame({
   slug,
   onClose,
+  onCalled,
 }: {
   slug: string | null;
   onClose: () => void;
+  onCalled: (updated: RadarTool) => void;
 }): React.JSX.Element {
   return (
     <aside
@@ -204,7 +277,7 @@ export function RadarPanelFrame({
           </button>
         )}
         {slug ? (
-          <ToolPanel slug={slug} />
+          <ToolPanel slug={slug} onCalled={onCalled} />
         ) : (
           <p className="text-[12px] text-text-dim">Select a tool to see what it is, where it&apos;s been seen, and your call.</p>
         )}

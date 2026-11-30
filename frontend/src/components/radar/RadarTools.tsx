@@ -197,9 +197,12 @@ export function RadarTools(): React.JSX.Element {
         stopLoadingMore(res.body.detail ?? `Radar is ${res.body.state}`);
         return 0;
       }
-      setTools((prev) => [...prev, ...res.body.tools]);
+      // Radar's daily run can move a tool between batches (Radar spec 004), so dedupe by slug.
+      const seen = new Set(tools.map((t) => t.slug));
+      const added = res.body.tools.filter((t) => !seen.has(t.slug));
+      setTools((prev) => [...prev, ...added]);
       setCursor(res.body.next_cursor);
-      return res.body.tools.length;
+      return added.length;
     } catch (e: unknown) {
       if (gen === generation.current) stopLoadingMore(String(e));
       return 0;
@@ -248,6 +251,15 @@ export function RadarTools(): React.JSX.Element {
           className="flex-1 bg-transparent text-[12px] text-text outline-none placeholder:text-text-dim"
         />
       </label>
+      <select
+        aria-label="Sort"
+        value={filters.sort ?? "signal"}
+        onChange={(e) => setFilter("sort", e.target.value === "recent" ? "recent" : undefined)}
+        className="text-[12px] rounded-md border border-border bg-surface px-2 py-1.5 text-text-muted"
+      >
+        <option value="signal">Hot first</option>
+        <option value="recent">Recently added</option>
+      </select>
       <FilterSelect<RadarLevel>
         label="Maturity"
         anyLabel="Any maturity"
@@ -325,7 +337,11 @@ export function RadarTools(): React.JSX.Element {
               </div>
             )}
           </div>
-          <RadarPanelFrame slug={selected} onClose={() => setSelected(null)} />
+          <RadarPanelFrame
+            slug={selected}
+            onClose={() => setSelected(null)}
+            onCalled={(updated) => setTools((prev) => prev.map((t) => (t.slug === updated.slug ? updated : t)))}
+          />
         </div>
       )}
     </div>

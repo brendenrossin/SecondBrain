@@ -603,3 +603,53 @@ describe("third-party text safety", () => {
     expect(anchor?.getAttribute("target")).toBe("_blank");
   });
 });
+
+describe("Radar calls and sort (spec 012)", () => {
+  function onCall(slug: string, reply: Reply) {
+    routes.push((url) => (url === `/api/v1/radar/tools/${slug}/call` ? reply : undefined));
+  }
+
+  it("sets my call from the panel and updates the row", async () => {
+    onTool("orca", { body: { state: "ok", detail: null, tool: detail({ my_call: null }) } });
+    onCall("orca", { body: { state: "ok", detail: null, tool: tool({ my_call: "trial" }) } });
+    await renderPage(page({ tools: [tool({ my_call: null })] }));
+    fireEvent.click(screen.getByTestId("radar-row"));
+    const group = await screen.findByRole("group", { name: "Your call" });
+    fireEvent.click(within(group).getByRole("button", { name: "Trial" }));
+    await waitFor(() => expect(within(group).getByRole("button", { name: "Trial" }).getAttribute("aria-pressed")).toBe("true"));
+    const fetchMock = vi.mocked(fetch);
+    const post = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/tools/orca/call"))!;
+    expect((post[1] as RequestInit).method).toBe("POST");
+    expect(JSON.parse(String((post[1] as RequestInit).body))).toEqual({ status: "trial", note: "" });
+    expect(within(screen.getByTestId("radar-row")).getByText("trial")).toBeTruthy();
+  });
+
+  it("shows why a call failed and keeps the old call", async () => {
+    onTool("orca", { body: { state: "ok", detail: null, tool: detail({ my_call: null }) } });
+    onCall("orca", { body: { state: "unavailable", detail: "ConnectError at 127.0.0.1:8730", tool: null } });
+    await renderPage(page({ tools: [tool({ my_call: null })] }));
+    fireEvent.click(screen.getByTestId("radar-row"));
+    const group = await screen.findByRole("group", { name: "Your call" });
+    fireEvent.click(within(group).getByRole("button", { name: "Adopt" }));
+    expect(await screen.findByText(/Couldn.t save your call: ConnectError at 127.0.0.1:8730/)).toBeTruthy();
+    for (const b of within(group).getAllByRole("button")) expect(b.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("refetches when the sort changes", async () => {
+    await renderPage();
+    fireEvent.change(screen.getByLabelText("Sort"), { target: { value: "recent" } });
+    await waitFor(() => expect(lastPageCall()).toContain("sort=recent"));
+  });
+
+  it("dedupes rows by slug across Radar batches", async () => {
+    onPage((url) =>
+      url.includes("cursor=c1")
+        ? { body: page({ tools: [tool(), tool({ slug: "two", name: "Second" })], week: null, next_cursor: null }) }
+        : { body: page({ next_cursor: "c1" }) }
+    );
+    render(<RadarPage />);
+    fireEvent.click(await screen.findByRole("button", { name: /Next/ }));
+    await screen.findByRole("button", { name: /Second/ });
+    expect(screen.getAllByRole("button", { name: /Orca/ }).filter((b) => b.dataset.testid === "radar-row")).toHaveLength(1);
+  });
+});

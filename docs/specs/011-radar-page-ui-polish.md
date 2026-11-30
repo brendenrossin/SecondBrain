@@ -192,3 +192,5 @@ Feature: Radar page UI polish (frontend, vitest + Testing Library)
 | `frontend/src/components/radar/RadarTools.tsx` | Update | rows (hide empties, subtitle, stars delta), labelled and collapsible filters, card dates and empty-event skip |
 | `frontend/src/lib/radar.ts` | Update | `toolSubtitle`, `formatStars`, `formatDate`, `formatShortDate` helpers |
 | `frontend/src/components/radar/Radar.test.tsx` | Update | spec 011 scenarios; spec 010 placeholder scenario replaced |
+
+Build base: 6cb4c191b2d23913cfebc4d6c7bad2e59e0db517

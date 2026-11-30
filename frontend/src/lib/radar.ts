@@ -101,21 +101,31 @@ export interface RadarToolResponse {
 /** The briefing's Radar fields (spec 010), read without touching types.ts. */
 export type BriefingRadarFields = { radar_line?: string | null; radar_changes?: number };
 
+/** Radar's list order (spec 012): "signal" is hot, rising, established, then stars; the default. */
+export type RadarSort = "signal" | "recent";
+
 export interface RadarFilters {
   maturity?: RadarLevel;
   status?: RadarCall;
   kind?: RadarKind;
   q?: string;
+  sort?: RadarSort;
+}
+
+export interface RadarCallResponse {
+  state: RadarPageState;
+  detail: string | null;
+  tool: RadarTool | null;
 }
 
 /** A fetch outcome: `ok` with the body, or the HTTP status and the API's `detail` text. */
 export type Fetched<T> = { ok: true; body: T } | { ok: false; status: number; detail: string };
 
-async function fetchJSON<T>(url: string): Promise<Fetched<T>> {
+async function fetchJSON<T>(url: string, init?: RequestInit): Promise<Fetched<T>> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
-    const res = await fetch(url, { signal: controller.signal });
+    const res = await fetch(url, { ...init, signal: controller.signal });
     if (res.ok) return { ok: true, body: (await res.json()) as T };
     let detail = `HTTP ${res.status}`;
     try {
@@ -132,7 +142,7 @@ async function fetchJSON<T>(url: string): Promise<Fetched<T>> {
 
 export function radarPageUrl(filters: RadarFilters, cursor?: string | null): string {
   const params = new URLSearchParams();
-  for (const key of ["maturity", "status", "kind", "q"] as const) {
+  for (const key of ["maturity", "status", "kind", "q", "sort"] as const) {
     const value = filters[key];
     if (value) params.set(key, value);
   }
@@ -146,6 +156,15 @@ export function getRadarPage(
   cursor?: string | null
 ): Promise<Fetched<RadarPageResponse>> {
   return fetchJSON(radarPageUrl(filters, cursor));
+}
+
+/** Set my call on a tool (spec 012). SecondBrain forwards it to Radar server-side. */
+export function setRadarCall(slug: string, status: RadarCall, note = ""): Promise<Fetched<RadarCallResponse>> {
+  return fetchJSON(`${BASE}/tools/${encodeURIComponent(slug)}/call`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status, note }),
+  });
 }
 
 export function getRadarTool(slug: string): Promise<Fetched<RadarToolResponse>> {
