@@ -16,6 +16,8 @@ import {
 import { cn } from "@/lib/utils";
 import { getBriefing } from "@/lib/api";
 import { FeedBlock } from "@/components/feed/FeedBlock";
+import { RadarLine } from "@/components/radar/RadarLine";
+import type { BriefingRadarFields } from "@/lib/radar";
 import type { BriefingResponse, BriefingTask, CalendarEvent } from "@/lib/types";
 
 function getGreeting(): string {
@@ -370,6 +372,9 @@ function BriefingContent({ data }: { data: BriefingResponse }): React.JSX.Elemen
 
       {/* Feed — renders nothing when the feature is off or nothing summarized */}
       <FeedBlock />
+
+      {/* Radar — the latest complete run's changes; renders nothing when Radar is off or quiet */}
+      <RadarLine line={(data as BriefingResponse & BriefingRadarFields).radar_line} />
 
       {/* Yesterday's context */}
       {data.yesterday_context && (

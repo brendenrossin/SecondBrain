@@ -1218,49 +1218,52 @@ Build base: 7668f6236ddbd39424f9b4172ce9cfd56204c68b
   — done when: all three are clean and green, with the summary pasted.
 
 ### Phase 5 — Frontend
-- [ ] 5.1 Bring in vitest. Rebase if PR #28 has merged; otherwise check out PR #28's
+- [x] 5.1 Bring in vitest. (PR #28 merged 2026-11-30, so this took the rebase path: the three files equal `origin/main`; `npx vitest run` gives 30 passed.) Rebase if PR #28 has merged; otherwise check out PR #28's
   `frontend/package.json`, `package-lock.json` and `vitest.config.ts` byte-identical, then run
   `npm ci`.
   — files: `frontend/package.json`, `frontend/package-lock.json`, `frontend/vitest.config.ts`
   — done when: `git diff origin/feat/006-feed-2-slice-1 -- frontend/package.json frontend/package-lock.json frontend/vitest.config.ts`
   is empty, and `npx vitest run` exits 0.
-- [ ] 5.2 Add `lib/radar.ts` (types, own `fetchJSON`, fetchers, `BriefingRadarFields`) and
+- [x] 5.2 Add `lib/radar.ts` (types, own `fetchJSON`, fetchers, `BriefingRadarFields`) and
   `RadarLine.tsx`, then mount it in `MorningBriefing.tsx`. Tests: the RadarLine and mount
   scenarios.
   — files: `frontend/src/lib/radar.ts`, `frontend/src/components/radar/RadarLine.tsx`,
   `frontend/src/components/radar/RadarLine.test.tsx`,
   `frontend/src/components/briefing/MorningBriefing.tsx`
   — done when: `npx vitest run src/components/radar/RadarLine.test.tsx` passes.
-- [ ] 5.3 Build the page, `RadarStateNotice`, `RadarWeek` and `RadarTools` (filters, Load more,
+- [x] 5.3 Build the page, `RadarStateNotice`, `RadarWeek` and `RadarTools` (filters, Load more,
   bad-cursor handling, detail card), and the `/radar` route. Tests: every page scenario,
   including the safety and static checks.
   — files: `frontend/src/app/(dashboard)/radar/page.tsx`, `frontend/src/components/radar/*.tsx`,
   `frontend/src/components/radar/Radar.test.tsx`
   — done when: `npx vitest run src/components/radar` passes.
-- [ ] 5.4 Add the nav entries to Sidebar and MobileNav, plus the nav tests.
+- [x] 5.4 Add the nav entries to Sidebar and MobileNav, plus the nav tests.
   — files: `frontend/src/components/layout/Sidebar.tsx`,
   `frontend/src/components/layout/MobileNav.tsx`,
   `frontend/src/components/layout/Nav.test.tsx`
   — done when: `npx vitest run src/components/layout` passes.
-- [ ] 5.5 Run the frontend phase gate: `npx vitest run`, `npm run lint` and `npm run build`.
+- [x] 5.5 Run the frontend phase gate: `npx vitest run`, `npm run lint` and `npm run build`.
   Simplify, then commit phase 5.
   — done when: all three exit 0, with the output pasted.
 
 ### Phase 6 — Docs
-- [ ] 6.1 Update the ROADMAP FEED-6 row (In progress → PR, with the solo/work tags note) and the
+- [x] 6.1 Update the ROADMAP FEED-6 row (In progress → PR, with the solo/work tags note) and the
   CLAUDE.md env var list.
   — files: `docs/ROADMAP.md`, `CLAUDE.md`
   — done when: `git diff --stat` shows both, and the row cites spec 010 and ADR-015.
 
 ### Verification
-- [ ] ruff clean (`uv run ruff check .`)
-- [ ] mypy clean (`uv run mypy src`)
-- [ ] pytest green (`uv run python -m pytest -q`; paste the summary line)
-- [ ] vitest, lint and build green
-- [ ] Import smoke test: `uv run python -c "import secondbrain.radar.client, secondbrain.radar.line, secondbrain.radar.contract, secondbrain.api.radar"`
-- [ ] Live read-only smoke test against the running Radar, outside pytest. Build
+- [x] ruff clean (`uv run ruff check .`)
+- [x] mypy clean (`uv run mypy src`)
+- [x] pytest green (`uv run python -m pytest -q`; paste the summary line)
+- [x] vitest, lint and build green
+- [x] Import smoke test: `uv run python -c "import secondbrain.radar.client, secondbrain.radar.line, secondbrain.radar.contract, secondbrain.api.radar"`
+- [x] Live read-only smoke test against the running Radar, outside pytest. Build
   `RadarClient.for_page(Settings(radar_enabled=True))`, call `health()` and `list_tools()`, and
   run `radar_summary` once. Record the states and the line (no writes).
+  Result 2026-11-29: health ok (schema 1); list_tools ok, 50 tools plus a next_cursor; tool ok;
+  changes over 7 days ok (17 new); `radar_summary` gave `(None, 0)`, because Radar's first daily run
+  was still enriching and maturity hadn't run yet. That's the incomplete-run rule working.
 
 ### Key decisions
 | Decision | Rationale |
