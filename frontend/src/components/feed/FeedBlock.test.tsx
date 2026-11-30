@@ -20,6 +20,7 @@ const recordFeedClick = vi.mocked(api.recordFeedClick);
 const voteFeedItem = vi.mocked(api.voteFeedItem);
 const saveFeedItem = vi.mocked(api.saveFeedItem);
 const wikiIngestStatus = vi.mocked(api.wikiIngestStatus);
+const getFeed = vi.mocked(api.getFeed);
 
 function feedItem(overrides: Partial<FeedItem> = {}): FeedItem {
   return {
@@ -55,7 +56,7 @@ function renderLink(item?: FeedItem) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  voteFeedItem.mockImplementation(() => Promise.resolve({ vote: null }));
+  voteFeedItem.mockImplementation((_id, v) => Promise.resolve({ vote: v === "none" ? null : v }));
 });
 afterEach(() => {
   cleanup();
@@ -197,5 +198,121 @@ describe("Feed row controls", () => {
     await act(() => vi.advanceTimersByTimeAsync(2_000));
     expect(screen.getByText("Content blocked by safety audit: x")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  });
+
+  it("overlapping votes: an older tap failing mid-flight does not undo the newer one", async () => {
+    let rejectFirst: (e: Error) => void = () => {};
+    let resolveSecond: (v: { vote: "down" }) => void = () => {};
+    voteFeedItem
+      .mockImplementationOnce(() => new Promise((_res, rej) => (rejectFirst = rej)))
+      .mockImplementationOnce(() => new Promise((res) => (resolveSecond = res)));
+    renderLink(feedItem());
+    const up = screen.getByRole("button", { name: "Upvote" });
+    const down = screen.getByRole("button", { name: "Downvote" });
+    fireEvent.click(up);
+    fireEvent.click(down);
+    await act(async () => rejectFirst(new Error("500")));
+    expect(down.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => resolveSecond({ vote: "down" }));
+    expect(down.getAttribute("aria-pressed")).toBe("true");
+    expect(up.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("a failed latest vote reverts to the last confirmed vote", async () => {
+    voteFeedItem
+      .mockImplementationOnce(() => Promise.resolve({ vote: "up" }))
+      .mockImplementationOnce(() => Promise.reject(new Error("500")));
+    renderLink(feedItem());
+    const up = screen.getByRole("button", { name: "Upvote" });
+    const down = screen.getByRole("button", { name: "Downvote" });
+    fireEvent.click(up);
+    await waitFor(() => expect(voteFeedItem).toHaveBeenCalledTimes(1));
+    await act(async () => {});
+    fireEvent.click(down);
+    await waitFor(() => expect(up.getAttribute("aria-pressed")).toBe("true"));
+    expect(down.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  function feedWith(row: Partial<FeedItem>) {
+    return { generated: true, sections: [], items: [feedItem(row)] };
+  }
+
+  it("a 409 in-progress reply follows the save through the feed until Saved", async () => {
+    vi.useFakeTimers();
+    saveFeedItem.mockRejectedValueOnce(
+      new api.ApiError(409, JSON.stringify({ detail: "save already in progress" }))
+    );
+    getFeed
+      .mockResolvedValueOnce(feedWith({ save_state: "pending" }))
+      .mockResolvedValueOnce(feedWith({ save_state: "saved", wiki_path: "Wiki/y.md" }));
+    renderLink(feedItem());
+    fireEvent.click(screen.getByRole("button", { name: "Save to vault" }));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByText("Saving…")).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(getFeed).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("Saved · Wiki/y.md")).toBeTruthy();
+  });
+
+  it("a row loaded mid-save polls the feed and shows the failure", async () => {
+    vi.useFakeTimers();
+    getFeed.mockResolvedValueOnce(feedWith({ save_state: "failed", save_error: "fetch failed" }));
+    renderLink(feedItem({ save_state: "pending" }));
+    expect(screen.getByText("Saving…")).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(screen.getByText("fetch failed")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  });
+
+  it("a job that can't be polled hands over to the feed", async () => {
+    vi.useFakeTimers();
+    saveFeedItem.mockResolvedValueOnce({ job_id: "job1", status: "fetching", message: "" });
+    wikiIngestStatus.mockRejectedValueOnce(new api.ApiError(404, "{}"));
+    getFeed.mockResolvedValueOnce(feedWith({ save_state: "saved", wiki_path: "Wiki/z.md" }));
+    renderLink(feedItem());
+    fireEvent.click(screen.getByRole("button", { name: "Save to vault" }));
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(screen.getByText("Saved · Wiki/z.md")).toBeTruthy();
+    expect(screen.queryByText(/ApiError/)).toBeNull();
+  });
+
+  it("repeated feed-poll failures give up with a readable message", async () => {
+    vi.useFakeTimers();
+    getFeed.mockRejectedValue(new Error("network down"));
+    renderLink(feedItem({ save_state: "pending" }));
+    for (let i = 0; i < 3; i++) await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(screen.getByText("lost track of the save — refresh to check")).toBeTruthy();
+    getFeed.mockReset();
+  });
+
+  it("polling stops after 15 minutes", async () => {
+    vi.useFakeTimers();
+    saveFeedItem.mockResolvedValueOnce({ job_id: "job1", status: "fetching", message: "" });
+    wikiIngestStatus.mockResolvedValue({
+      job_id: "job1",
+      status: "compiling",
+      error: "",
+      result_title: "",
+      result_path: "",
+    });
+    renderLink(feedItem());
+    fireEvent.click(screen.getByRole("button", { name: "Save to vault" }));
+    await act(() => vi.advanceTimersByTimeAsync(15 * 60_000 + 2_000));
+    expect(screen.getByText("save timed out — refresh to check")).toBeTruthy();
+    expect(wikiIngestStatus).toHaveBeenCalledTimes(450);
+    wikiIngestStatus.mockReset();
+  });
+
+  it("unmounting stops the poll", async () => {
+    vi.useFakeTimers();
+    saveFeedItem.mockResolvedValueOnce({ job_id: "job1", status: "fetching", message: "" });
+    const view = renderLink(feedItem());
+    fireEvent.click(screen.getByRole("button", { name: "Save to vault" }));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    view.unmount();
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(wikiIngestStatus).not.toHaveBeenCalled();
   });
 });

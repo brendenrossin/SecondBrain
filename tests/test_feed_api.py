@@ -640,3 +640,52 @@ class TestSaveEndpoint:
             store.add_items([_ranked("https://x/a")])
         item = _feed(client)["https://x/a"]
         assert (item["vote"], item["save_state"]) == ("up", "saved")
+
+
+class TestReviewFixes:
+    """tri-review fixes on the save/click/vote endpoints."""
+
+    @pytest.mark.parametrize("site", ["cross-site", "same-site"])
+    @pytest.mark.parametrize("action", ["save", "click", "vote"])
+    def test_cross_site_browser_requests_are_refused(
+        self, client, saveable, start_job, site, action
+    ):
+        data, item_id = saveable
+        kwargs = {"json": {"vote": "up"}} if action == "vote" else {}
+        resp = client.post(
+            f"/api/v1/feed/{item_id}/{action}", headers={"Sec-Fetch-Site": site}, **kwargs
+        )
+        assert resp.status_code == 403
+        assert resp.json()["detail"] == "cross-site request refused"
+        start_job.assert_not_called()
+        assert _signal_rows(data) == []
+        assert _saves(data) == []
+
+    @pytest.mark.parametrize("site", ["same-origin", "none"])
+    def test_same_origin_requests_pass(self, client, saveable, start_job, site):
+        _, item_id = saveable
+        resp = client.post(f"/api/v1/feed/{item_id}/save", headers={"Sec-Fetch-Site": site})
+        assert resp.status_code == 200
+        start_job.assert_called_once()
+
+    def test_a_failed_release_keeps_the_start_error(self, client, saveable, monkeypatch, caplog):
+        _, item_id = saveable
+        monkeypatch.setattr(get_settings(), "vault_path", None)
+
+        def boom(*_a, **_k):
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(FeedStore, "release_save", boom)
+        with caplog.at_level("ERROR", logger="secondbrain.api.feed"):
+            resp = _save(client, item_id)
+        assert resp.status_code == 500
+        assert resp.json()["detail"] == "SECONDBRAIN_VAULT_PATH not configured"
+        assert any("claim not released" in r.getMessage() for r in caplog.records)
+
+    def test_a_failed_job_without_a_message_stores_a_default_error(
+        self, client, saveable, start_job
+    ):
+        data, item_id = saveable
+        assert _save(client, item_id).status_code == 200
+        _finish(start_job, 0, status=JobStatus.FAILED, error="")
+        assert _saves(data)[0]["error"] == "save failed (no error message)"

@@ -46,6 +46,10 @@ function sourceMeta(source?: string, publishedAt?: string | null): string {
 }
 
 const SAVE_POLL_MS = 2_000;
+/** 15 minutes of polling: the server's stale-claim window (_SAVE_STALE_AFTER). */
+const SAVE_MAX_POLLS = (15 * 60_000) / SAVE_POLL_MS;
+/** Consecutive feed-poll failures before the row gives up and says so. */
+const SAVE_MAX_ERRORS = 3;
 const ALREADY_SAVED = "already saved to ";
 
 /** "/Users/x/vault/Wiki/a.md" -> "Wiki/a.md"; the file name when there is no Wiki/ segment. */
@@ -84,12 +88,23 @@ const controlClass =
 
 function VoteButtons({ item }: { item: FeedItem }): React.JSX.Element {
   const [vote, setVote] = useState<FeedVote | null>(item.vote ?? null);
+  // Taps can overlap: only the latest request may settle the UI, and a failure
+  // reverts to the last vote the server confirmed, not to a stale optimistic one.
+  const latest = useRef(0);
+  const confirmed = useRef<FeedVote | null>(item.vote ?? null);
 
   const tap = (pressed: FeedVote) => {
-    const previous = vote;
     const next = vote === pressed ? "none" : pressed;
+    const request = ++latest.current;
     setVote(next === "none" ? null : next);
-    voteFeedItem(item.id, next).catch(() => setVote(previous));
+    voteFeedItem(item.id, next)
+      .then((res) => {
+        confirmed.current = res.vote;
+        if (request === latest.current) setVote(res.vote);
+      })
+      .catch(() => {
+        if (request === latest.current) setVote(confirmed.current);
+      });
   };
 
   return (
@@ -116,17 +131,29 @@ function VoteButtons({ item }: { item: FeedItem }): React.JSX.Element {
   );
 }
 
+/** Where a pending save's progress comes from: its job, or (no job id) the feed itself. */
+type SaveWatch = { kind: "job"; jobId: string } | { kind: "feed" };
+type SaveProgress = { state: FeedSaveState; wikiPath?: string | null; error?: string | null };
+
+async function checkSave(watch: SaveWatch, itemId: number): Promise<SaveProgress> {
+  if (watch.kind === "job") {
+    const job = await wikiIngestStatus(watch.jobId);
+    if (job.status === "complete") return { state: "saved", wikiPath: wikiRelative(job.result_path ?? "") };
+    if (job.status === "failed") return { state: "failed", error: job.error || "save failed" };
+    return { state: "pending" };
+  }
+  const feed = await getFeed();
+  const row = feed.items.find((i) => i.id === itemId);
+  if (!row) return { state: "failed", error: "item left the feed — refresh to check" };
+  return { state: row.save_state ?? "none", wikiPath: row.wiki_path, error: row.save_error };
+}
+
 function SaveControl({ item }: { item: FeedItem }): React.JSX.Element {
   const [state, setState] = useState<FeedSaveState>(item.save_state ?? "none");
   const [wikiPath, setWikiPath] = useState<string | null>(item.wiki_path ?? null);
   const [error, setError] = useState<string | null>(item.save_error ?? null);
   const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
+  const timer = useRef<number | undefined>(undefined);
 
   const saved = (path: string) => {
     setState("saved");
@@ -138,34 +165,61 @@ function SaveControl({ item }: { item: FeedItem }): React.JSX.Element {
     setError(message);
   };
 
-  const poll = (jobId: string) => {
-    window.setTimeout(() => {
+  /**
+   * Poll until the save settles, at most SAVE_MAX_POLLS times (the server's
+   * 15-minute stale window). A job that can't be polled (API restart, evicted
+   * job) hands over to the feed, which holds the authoritative save state.
+   */
+  const watch = (target: SaveWatch, attempt = 0, errors = 0) => {
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => {
       if (!mounted.current) return;
-      wikiIngestStatus(jobId)
-        .then((job) => {
+      if (attempt >= SAVE_MAX_POLLS) {
+        failed("save timed out — refresh to check");
+        return;
+      }
+      checkSave(target, item.id)
+        .then((p) => {
           if (!mounted.current) return;
-          if (job.status === "complete") saved(wikiRelative(job.result_path));
-          else if (job.status === "failed") failed(job.error || "save failed");
-          else poll(jobId);
+          if (p.state === "saved") saved(p.wikiPath ?? "");
+          else if (p.state === "failed") failed(p.error || "save failed");
+          else if (p.state === "none") setState("none");
+          else watch(target, attempt + 1, 0);
         })
-        .catch((e: unknown) => mounted.current && failed(String(e)));
+        .catch(() => {
+          if (!mounted.current) return;
+          if (target.kind === "job") watch({ kind: "feed" }, attempt + 1, 0);
+          else if (errors + 1 >= SAVE_MAX_ERRORS) failed("lost track of the save — refresh to check");
+          else watch(target, attempt + 1, errors + 1);
+        });
     }, SAVE_POLL_MS);
   };
+
+  useEffect(() => {
+    mounted.current = true;
+    // Loaded mid-save (another tab, or before a reload): follow it through the feed.
+    if (item.save_state === "pending") watch({ kind: "feed" });
+    return () => {
+      mounted.current = false;
+      window.clearTimeout(timer.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- mount-only
+  }, []);
 
   const save = () => {
     setState("pending");
     setError(null);
     saveFeedItem(item.id)
-      .then((res) => mounted.current && poll(res.job_id))
+      .then((res) => mounted.current && watch({ kind: "job", jobId: res.job_id }))
       .catch((e: unknown) => {
         if (!mounted.current) return;
         const detail = e instanceof ApiError ? e.detail : undefined;
         if (e instanceof ApiError && e.status === 409 && detail?.startsWith(ALREADY_SAVED)) {
           saved(detail.slice(ALREADY_SAVED.length));
         } else if (e instanceof ApiError && e.status === 409) {
-          setState("pending");
+          watch({ kind: "feed" }); // in progress elsewhere: follow it
         } else {
-          failed(detail ?? String(e));
+          failed(detail ?? (e instanceof Error ? e.message : "save failed"));
         }
       });
   };

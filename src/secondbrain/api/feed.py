@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import ValidationError
 
 from secondbrain.api import wiki
@@ -33,6 +33,20 @@ from secondbrain.models import (
 from secondbrain.stores.feed import FeedStore
 
 logger = logging.getLogger(__name__)
+
+
+def reject_cross_site(request: Request) -> None:
+    """Refuse a browser request another site started (CSRF).
+
+    Save and click take no body, so a cross-site page could POST them without a CORS
+    preflight and start paid ingestions. Browsers mark such requests with
+    `Sec-Fetch-Site`; the app's own calls (via the Next proxy) are same-origin, and
+    non-browser clients don't send the header.
+    """
+    site = request.headers.get("sec-fetch-site")
+    if site is not None and site not in ("same-origin", "none"):
+        raise HTTPException(status_code=403, detail="cross-site request refused")
+
 
 router = APIRouter(prefix="/api/v1", tags=["feed"])
 
@@ -158,7 +172,11 @@ async def get_feed(settings: Annotated[Settings, Depends(get_settings)]) -> Feed
     )
 
 
-@router.post("/feed/{item_id}/vote", response_model=FeedVoteResponse)
+@router.post(
+    "/feed/{item_id}/vote",
+    response_model=FeedVoteResponse,
+    dependencies=[Depends(reject_cross_site)],
+)
 async def vote(
     item_id: int, body: FeedVoteRequest, settings: Annotated[Settings, Depends(get_settings)]
 ) -> FeedVoteResponse:
@@ -170,7 +188,7 @@ async def vote(
     return FeedVoteResponse(vote=None if body.vote == "none" else body.vote)
 
 
-@router.post("/feed/{item_id}/click")
+@router.post("/feed/{item_id}/click", dependencies=[Depends(reject_cross_site)])
 async def record_click(
     item_id: int, settings: Annotated[Settings, Depends(get_settings)]
 ) -> dict[str, str]:
@@ -221,14 +239,18 @@ def _save_callback(settings: Settings, url: str, token: str) -> Callable[[Ingest
             if job.status == JobStatus.COMPLETE:
                 store.complete_save(url, token, _vault_relative(vault_path, job.result_path))
             else:
-                store.fail_save(url, token, job.error)
+                store.fail_save(url, token, job.error or "save failed (no error message)")
 
         _with_store(settings, write)
 
     return on_complete
 
 
-@router.post("/feed/{item_id}/save", response_model=WikiIngestResponse)
+@router.post(
+    "/feed/{item_id}/save",
+    response_model=WikiIngestResponse,
+    dependencies=[Depends(reject_cross_site)],
+)
 async def save_to_vault(
     item_id: int, settings: Annotated[Settings, Depends(get_settings)]
 ) -> WikiIngestResponse:
@@ -264,7 +286,11 @@ async def save_to_vault(
         job_id = wiki.start_ingestion_job(url, on_complete=_save_callback(settings, url, token))
     except Exception as exc:
         logger.exception("Feed save could not start for %s", url)
-        await _store_write(settings, lambda s: s.release_save(url, token))
+        try:
+            await asyncio.to_thread(_with_store, settings, lambda s: s.release_save(url, token))
+        except sqlite3.Error:
+            # Keep the start error: it's the actionable one. The claim goes stale in 15 min.
+            logger.exception("Feed save claim not released for %s", url)
         detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
         raise HTTPException(status_code=500, detail=detail) from exc
 

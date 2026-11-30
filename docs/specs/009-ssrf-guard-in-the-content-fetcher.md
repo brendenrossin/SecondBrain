@@ -45,6 +45,9 @@ Decided with Brent (2026-11-29, "defaults are fine"):
 - DNS rebinding (check passes, connect resolves elsewhere) is an accepted gap: no IP pinning or
   custom transport for a single-user, tap-only path.
 - yt-dlp is not wrapped: `detect_content_type` only routes YouTube hosts to it.
+- Post-build review fixes (2026-11-29): the guard resolves httpx's own IDNA-2008 `raw_host`;
+  NAT64 (`64:ff9b::/96`) and IPv4-compatible (`::/96`) forms are judged by the IPv4 they wrap;
+  a malformed redirect `Location` is a `ValueError`; a skipped subtitle fetch is logged.
 
 Deviation from the scoping answer: the blocked case surfaces as a failed job, not a synchronous 422
 on `/wiki/ingest`. A synchronous check would add DNS lookups to the request handler and to every

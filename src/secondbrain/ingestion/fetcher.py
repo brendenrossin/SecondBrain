@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import logging
 import re
 import socket
 import tempfile
@@ -17,6 +18,8 @@ MAX_HTML_BYTES = 5 * 1024 * 1024  # 5 MB
 MAX_PDF_BYTES = 10 * 1024 * 1024  # 10 MB
 FETCH_TIMEOUT = 30.0
 YOUTUBE_TIMEOUT = 60.0
+
+logger = logging.getLogger(__name__)
 MAX_REDIRECTS = 5
 
 _USER_AGENT = (
@@ -53,11 +56,31 @@ class BlockedURLError(ValueError):
     """The URL's host resolves to a non-public address (SSRF guard, spec 009)."""
 
 
+_NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
+_IPV4_COMPATIBLE = ipaddress.IPv6Network("::/96")
+
+
+def _embedded_ipv4(ip: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
+    """The IPv4 address an IPv6 form wraps (mapped, NAT64, IPv4-compatible), if any.
+
+    6to4 (2002::/16) needs no unwrap: `ipaddress` already treats it as non-global.
+    """
+    if ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    if ip in _NAT64 or ip in _IPV4_COMPATIBLE:
+        return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    return None
+
+
 def _is_public(address: str) -> bool:
     ip = ipaddress.ip_address(address.split("%", 1)[0])  # drop an IPv6 scope id
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-    return ip.is_global
+    if not ip.is_global:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address):
+        embedded = _embedded_ipv4(ip)
+        if embedded is not None:
+            return embedded.is_global
+    return True
 
 
 def check_public_url(url: str) -> None:
@@ -107,7 +130,10 @@ def _safe_get(url: str, *, timeout: float) -> httpx.Response:
         )
         if not response.is_redirect:
             return response
-        current = str(response.url.join(response.headers["location"]))
+        try:
+            current = str(response.url.join(response.headers["location"]))
+        except httpx.InvalidURL as exc:
+            raise ValueError(f"invalid redirect location from {current!r}") from exc
     raise ValueError(f"too many redirects (more than {MAX_REDIRECTS}) fetching {url!r}")
 
 
@@ -279,8 +305,9 @@ def fetch_youtube_transcript(url: str) -> FetchedContent:
             vtt_response = _safe_get(subtitle_url, timeout=FETCH_TIMEOUT)
             vtt_response.raise_for_status()
             raw_text = _parse_vtt(vtt_response.text)
-        except (httpx.HTTPError, ValueError):
-            pass  # Blocked, unresolvable or failed: fall through to description
+        except (httpx.HTTPError, ValueError) as exc:
+            # Blocked, unresolvable or failed: fall through to the description.
+            logger.warning("Subtitle fetch skipped for %s: %s", url, exc)
 
     if not raw_text and description:
         raw_text = description

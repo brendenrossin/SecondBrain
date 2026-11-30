@@ -29,6 +29,8 @@ from secondbrain.models import (
 
 logger = logging.getLogger(__name__)
 
+_background_tasks: set[asyncio.Task[None]] = set()
+
 router = APIRouter(prefix="/api/v1", tags=["wiki"])
 
 # In-memory job tracker (process-local; jobs are ephemeral)
@@ -149,8 +151,11 @@ def start_ingestion_job(
                 except Exception:
                     logger.exception("Ingestion on_complete callback failed for %s", url)
 
-    # Store task ref to prevent GC and silence "Task was destroyed" warnings
+    # The loop holds tasks only weakly: keep a strong ref until done, since a feed
+    # save's on_complete runs in this task's finally.
     task = asyncio.create_task(_run())
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
     task.add_done_callback(lambda t: t.result() if not t.cancelled() else None)
     return job_id
 

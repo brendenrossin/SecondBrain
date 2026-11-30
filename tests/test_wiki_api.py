@@ -157,6 +157,17 @@ class TestIngestionJobCallback:
         )
 
     @pytest.mark.usefixtures("stub_pipeline_deps")
+    async def test_the_running_task_is_strongly_held_until_done(self, monkeypatch):
+        _stub_run(
+            monkeypatch,
+            lambda url: IngestionJob(job_id="inner", url=url, status=JobStatus.COMPLETE),
+        )
+        wiki.start_ingestion_job("https://example.com/a")
+        assert len(wiki._background_tasks) == 1
+        await _drain()
+        assert wiki._background_tasks == set()
+
+    @pytest.mark.usefixtures("stub_pipeline_deps")
     async def test_on_complete_runs_when_the_pipeline_raises(self, monkeypatch):
         def boom(_url):
             raise RuntimeError("boom")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import socket
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
@@ -178,6 +179,9 @@ class TestSSRFGuard:
             "::1",
             "fe80::1",
             "::ffff:127.0.0.1",
+            "64:ff9b::7f00:1",
+            "::7f00:1",
+            "2002:7f00:1::1",
         ],
     )
     def test_non_public_host_refused_before_any_request(self, net: FakeNet, address: str) -> None:
@@ -275,3 +279,37 @@ class TestSSRFGuard:
         result = fetch_content("https://www.youtube.com/watch?v=abc")
         assert net.requests == []
         assert result.raw_text == "fallback description"
+
+
+class TestSSRFGuardReviewFixes:
+    @pytest.mark.parametrize("address", ["64:ff9b::808:808", "2606:4700::1111"])
+    def test_public_ipv6_forms_pass(self, net: FakeNet, address: str) -> None:
+        net.dns["v6.test"] = [address]
+        check_public_url("https://v6.test/")
+
+    def test_malformed_redirect_location_is_a_value_error(self, net: FakeNet) -> None:
+        net.routes["https://example.com/bad"] = _redirect(302, "http://[::1")
+        with pytest.raises(ValueError, match="invalid redirect location"):
+            fetch_content("https://example.com/bad")
+
+    def test_blocked_subtitle_is_logged(
+        self, net: FakeNet, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        import yt_dlp  # type: ignore[import-untyped]
+
+        info = {
+            "title": "Video",
+            "description": "fallback",
+            "subtitles": {"en": [{"ext": "vtt", "url": "http://subs.test/s.vtt"}]},
+        }
+        fake_ydl = MagicMock()
+        fake_ydl.return_value.__enter__.return_value.extract_info.return_value = info
+        monkeypatch.setattr(yt_dlp, "YoutubeDL", fake_ydl)
+        net.dns["subs.test"] = ["127.0.0.1"]
+        with caplog.at_level("WARNING", logger="secondbrain.ingestion.fetcher"):
+            result = fetch_content("https://www.youtube.com/watch?v=abc")
+        assert result.raw_text == "fallback"
+        assert any(
+            "Subtitle fetch skipped" in r.getMessage() and "blocked" in r.getMessage()
+            for r in caplog.records
+        )
